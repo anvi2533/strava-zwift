@@ -1,1 +1,5 @@
 data/
+.env
+.strava_token.json
+__pycache__/
+output/

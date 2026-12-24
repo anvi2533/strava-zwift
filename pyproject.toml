@@ -7,7 +7,9 @@ authors = [
     { name = "Anders Viklund", email = "anders.viklund@who-umc.org" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "pandas>=3.1.2",
+]
 
 [project.scripts]
 strava-zwift = "strava_zwift:main"

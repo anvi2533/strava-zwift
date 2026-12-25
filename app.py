@@ -8,15 +8,29 @@ import pandas as pd
 import streamlit as st
 
 from strava_zwift.maps import Highlight, choose_background, ride_figure, world_maps
-from strava_zwift.charts import effort_time_figure
+from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
     average_curve,
+    cut_effort,
     effort_curves,
+    find_effort,
     format_duration,
+    format_gap,
+    resample_effort,
     segment_efforts,
     segments_table,
+    time_gap,
+    worst_stretches,
 )
-from strava_zwift.strava_api import Ride, StravaError, cached_rides, load_ride, recent_rides
+from strava_zwift.strava_api import (
+    Ride,
+    StravaError,
+    cached_rides,
+    cached_segment_efforts,
+    load_ride,
+    recent_rides,
+    segment_pr,
+)
 
 OTHER = "Other ride…"
 
@@ -128,6 +142,94 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
             st.caption(f"Average of {len(efforts)} efforts, lined up every 10 m: {format_duration(avg.iloc[-1])}")
             curves = avg
     st.plotly_chart(effort_time_figure(curves), width="stretch")
+    show_comparison(ride, segment_id, curves)
+
+
+def reference_options(segment_id: int) -> list[dict]:
+    """Reference efforts to compare with: the all-time PR first, then every downloaded effort."""
+    cached = cached_segment_efforts(segment_id)
+    try:
+        pr = segment_pr(segment_id)
+    except (StravaError, urllib.error.URLError) as e:
+        st.warning(f"Couldn't get your PR from Strava; using your best downloaded effort. ({e})")
+        pr = None
+    options = []
+    best = cached.iloc[0] if not cached.empty else None
+    if pr and pr.activity_id and (best is None or pr.duration_s <= best.duration_s):
+        date = f" · {pr.date:%Y-%m-%d}" if pr.date is not None else ""
+        options.append(
+            {"label": f"All-time PR · {format_duration(pr.duration_s)}{date}",
+             "activity_id": pr.activity_id, "duration_s": pr.duration_s, "start_index": None}
+        )  # fmt: skip
+    elif best is not None:
+        options.append(
+            {"label": f"Best downloaded effort · {format_duration(best.duration_s)} · {best.start_time:%Y-%m-%d}",
+             "activity_id": int(best.activity_id), "duration_s": best.duration_s,
+             "start_index": int(best.start_index)}
+        )  # fmt: skip
+    skipped = not options
+    for e in cached.itertuples():
+        first = options[0] if options else None
+        same_as_first = first and int(e.activity_id) == first["activity_id"] and (
+            int(e.start_index) == first["start_index"]
+            if first["start_index"] is not None
+            else e.duration_s == first["duration_s"]
+        )
+        if same_as_first and not skipped:  # already offered as the PR / best effort
+            skipped = True
+            continue
+        options.append(
+            {"label": f"{e.start_time:%Y-%m-%d %H:%M} · lap {e.lap} · {format_duration(e.duration_s)}",
+             "activity_id": int(e.activity_id), "duration_s": e.duration_s, "start_index": int(e.start_index)}
+        )  # fmt: skip
+    return options
+
+
+def reference_curve(option: dict, segment_id: int, length_m: float) -> pd.Series:
+    ref_ride = get_ride(option["activity_id"])
+    e = ref_ride.efforts
+    if option["start_index"] is not None:
+        row = next(e[(e["segment_id"] == segment_id) & (e["start_index"] == option["start_index"])].itertuples())
+    else:
+        row = find_effort(e, segment_id, option["duration_s"])
+    return resample_effort(cut_effort(ref_ride.points, row.start_index, row.end_index), length_m)
+
+
+def show_comparison(ride: Ride, segment_id: int, curves: pd.DataFrame | pd.Series) -> None:
+    st.markdown("#### Compared with a reference")
+    options = reference_options(segment_id)
+    if not options:
+        st.info("No PR or other effort to compare with on this segment.")
+        return
+    labels = [o["label"] for o in options]
+    choice = st.selectbox("Reference", labels, key=f"ref_{ride.id}_{segment_id}",
+                          help="Your all-time PR by default. Downloading the PR's ride costs 2 API calls, once.")  # fmt: skip
+    option = options[labels.index(choice)]
+    length_m = float(ride.efforts.loc[ride.efforts["segment_id"] == segment_id, "segment_distance_km"].iloc[0]) * 1000
+    try:
+        ref = reference_curve(option, segment_id, length_m)
+    except (StravaError, urllib.error.URLError, StopIteration, KeyError) as e:
+        st.error(f"Couldn't load the reference effort: {e}")
+        return
+
+    gaps = time_gap(curves, ref)
+    overall = gaps.mean(axis=1)  # the average effort's gap, or the single effort's
+    stretches = worst_stretches(overall)
+    who = "your effort loses" if gaps.shape[1] == 1 else (
+        "the average loses" if "Average" in gaps else "your efforts lose, on average,"
+    )
+    cols = st.columns(2)
+    cols[0].metric("Reference time", format_duration(ref.iloc[-1]))
+    cols[1].metric(
+        "Final gap" if gaps.shape[1] == 1 else "Final gap (average)", format_gap(overall.iloc[-1]),
+        help="Seconds behind the reference at the finish; negative means ahead.",
+    )
+    st.plotly_chart(gap_figure(gaps, stretches, reference="reference"), width="stretch")
+    if stretches.empty:
+        st.caption(f"No stretch where {who} time against the reference.")
+    else:
+        lines = [f"{r.start_m:.0f}–{r.end_m:.0f} m: {format_gap(r.lost_s)}" for r in stretches.itertuples()]
+        st.caption(f"Shaded: where {who} most time. " + " · ".join(lines))
 
 
 def show_ride(ride: Ride) -> None:

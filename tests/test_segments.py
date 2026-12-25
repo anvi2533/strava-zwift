@@ -3,15 +3,18 @@ import pandas as pd
 import pytest
 
 from strava_zwift.maps import Highlight, WorldMap, ride_figure
-from strava_zwift.charts import effort_time_figure
+from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
     average_curve,
     cut_effort,
     effort_curves,
+    find_effort,
     format_duration,
     resample_effort,
     segment_efforts,
     segments_table,
+    time_gap,
+    worst_stretches,
 )
 
 
@@ -161,3 +164,93 @@ def test_effort_time_figure_draws_a_line_per_curve(efforts, points):
     curves = effort_curves(efforts, 1, points)
     assert len(effort_time_figure(curves).data) == 3
     assert len(effort_time_figure(average_curve(curves)).data) == 1
+
+
+def test_gap_against_itself_is_zero_everywhere():
+    curve = resample_effort(effort_points([0, 30, 60, 100], [0, 3, 7, 12]), 100)
+    gap = time_gap(curve.rename("Effort 1"), curve)
+    assert (gap["Effort 1"] == 0).all()
+    assert worst_stretches(gap["Effort 1"]).empty
+
+
+def test_uniformly_slower_effort_has_steadily_growing_gap():
+    distance = np.arange(0, 1001, 10.0)
+    ref = resample_effort(effort_points(distance, distance / 10), 1000)  # 10 m/s
+    slow = resample_effort(effort_points(distance, distance / 10 * 1.1), 1000)  # 10% slower
+    gap = time_gap(slow.rename("Effort 1"), ref)["Effort 1"]
+    assert gap.iloc[-1] == pytest.approx(10)
+    assert np.allclose(np.diff(gap.to_numpy()), 0.1)
+
+
+def test_gap_has_one_column_per_effort():
+    ref = resample_effort(effort_points([0, 100], [0, 10]), 100)
+    curves = pd.DataFrame({"Effort 1": ref + 1, "Effort 2": ref * 2})
+    gap = time_gap(curves, ref)
+    assert list(gap.columns) == ["Effort 1", "Effort 2"]
+    assert gap["Effort 1"].iloc[-1] == 1 and gap["Effort 2"].iloc[-1] == 10
+
+
+def test_gap_needs_the_same_distance_grid():
+    a = resample_effort(effort_points([0, 100], [0, 10]), 100)
+    b = resample_effort(effort_points([0, 200], [0, 20]), 200)
+    with pytest.raises(ValueError):
+        time_gap(a, b)
+
+
+def test_worst_stretches_finds_where_time_is_lost():
+    distance = np.arange(0, 1001, 10.0)
+    # Lose 5 s between 300 and 350 m, 2 s between 700 and 750 m, gain 3 s at 500-550 m.
+    gap = pd.Series(np.interp(distance, [0, 300, 350, 500, 550, 700, 750, 1000], [0, 0, 5, 5, 2, 2, 4, 4]), index=distance)
+    worst = worst_stretches(gap, n=3, window_m=50)
+    assert list(worst["start_m"]) == [300, 700]
+    assert list(worst["lost_s"]) == pytest.approx([5, 2])
+
+
+def test_worst_stretches_default_window_is_a_twentieth_of_the_segment():
+    distance = np.arange(0, 1291, 10.0)
+    gap = pd.Series(np.where(distance >= 700, 3.0, 0.0), index=distance)  # 3 s lost between 690 and 700 m
+    worst = worst_stretches(gap)
+    assert list(worst["start_m"]) == [630]  # 1290 / 20 = 64.5, rounded up to 70 m windows
+    assert list(worst["end_m"]) == [700]
+
+
+def test_neighbouring_windows_merge_into_one_stretch():
+    distance = np.arange(0, 1001, 10.0)
+    # Lose 4 s over 100-200 m (two 50 m windows), then 1 s at 500-550 m and 0.5 s at 800-850 m.
+    gap = pd.Series(np.interp(distance, [0, 100, 150, 200, 500, 550, 800, 850, 1000],
+                              [0, 0, 2.5, 4, 4, 5, 5, 5.5, 5.5]), index=distance)  # fmt: skip
+    worst = worst_stretches(gap, n=3, window_m=50)
+    assert list(zip(worst["start_m"], worst["end_m"])) == [(100, 200), (500, 550), (800, 850)]
+    assert list(worst["lost_s"]) == pytest.approx([4, 1, 0.5])
+
+
+def test_steady_loss_does_not_mark_the_whole_segment():
+    distance = np.arange(0, 1001, 10.0)
+    worst = worst_stretches(pd.Series(distance / 100, index=distance), window_m=50)
+    # Every window loses 0.5 s; only the 6 first-ranked windows are joined.
+    assert list(zip(worst["start_m"], worst["end_m"])) == [(0, 300)]
+    assert worst["lost_s"].iloc[0] == pytest.approx(3)
+
+
+def test_at_most_n_stretches():
+    distance = np.arange(0, 1001, 10.0)
+    bumps = np.zeros_like(distance)
+    for start in (0, 200, 400, 600, 800):
+        bumps[distance > start + 20] += 1  # 1 s lost in each of five separate windows
+    worst = worst_stretches(pd.Series(bumps, index=distance), n=3, window_m=50)
+    assert len(worst) == 3
+
+
+def test_find_effort_picks_closest_time(efforts):
+    row = find_effort(efforts, 1, 17.5)
+    assert row.start_index == 40  # the 18 s lap is closest to 17.5 s
+
+
+def test_gap_figure_marks_zero_line_and_stretches():
+    distance = np.arange(0, 101, 10.0)
+    gaps = pd.DataFrame({"Effort 1": distance / 10}, index=distance)
+    stretches = pd.DataFrame({"start_m": [0, 40, 80], "end_m": [20, 60, 100], "lost_s": [2.0, 2.0, 2.0]})
+    fig = gap_figure(gaps, stretches)
+    assert len(fig.data) == 1
+    assert fig.data[0].name == "Effort 1 (+10.0 s)"
+    assert len(fig.layout.shapes) == 4  # 3 stretches and the zero line

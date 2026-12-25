@@ -109,6 +109,67 @@ def average_curve(curves: pd.DataFrame) -> pd.Series:
     return curves.mean(axis=1).rename("Average")
 
 
+def find_effort(efforts: pd.DataFrame, segment_id: int, duration_s: float):
+    """The effort on ``segment_id`` whose time is closest to ``duration_s`` (a row tuple)."""
+    e = efforts[efforts["segment_id"] == segment_id]
+    if e.empty:
+        raise KeyError(f"No efforts on segment {segment_id}.")
+    return next(e.iloc[[(e["duration_s"] - duration_s).abs().argmin()]].itertuples())
+
+
+def time_gap(curves: pd.DataFrame | pd.Series, reference: pd.Series) -> pd.DataFrame:
+    """Seconds behind the reference at each distance (negative: ahead).
+
+    ``curves`` and ``reference`` come from :func:`resample_effort` on the same
+    segment, so they share the distance index.
+    """
+    if isinstance(curves, pd.Series):
+        curves = curves.to_frame()
+    if not curves.index.equals(reference.index):
+        raise ValueError("Curves and reference are on different distance grids.")
+    return curves.sub(reference, axis=0)
+
+
+def worst_stretches(gap: pd.Series, n: int = 3, window_m: float | None = None) -> pd.DataFrame:
+    """The ``n`` stretches where the most time is lost against the reference.
+
+    The segment is cut into equal windows (by default 1/20 of its length,
+    rounded up to 10 m, at least 20 m). The ``2 * n`` windows where most time
+    is lost are taken, neighbouring ones are joined into one stretch (so one
+    long bad stretch isn't reported as several), and the ``n`` stretches with
+    the most time lost are returned, worst first. Only windows where time is
+    lost count. Columns: ``start_m, end_m, lost_s``.
+    """
+    length = float(gap.index[-1])
+    if window_m is None:
+        window_m = max(20.0, np.ceil(length / 20 / 10) * 10)
+    edges = np.append(np.arange(0, length, window_m), length)
+    edges = edges[np.append(np.diff(edges) > window_m / 4, True)]  # fold a tiny last window into the one before
+    at_edges = np.interp(edges, gap.index.to_numpy(dtype=float), gap.to_numpy(dtype=float))
+    lost = np.diff(at_edges)
+
+    worst = sorted(np.flatnonzero(lost > 0), key=lambda i: -lost[i])[: 2 * n]
+    joined: list[list[int]] = []  # [first window, last window]
+    for w in sorted(worst):
+        if joined and w == joined[-1][1] + 1:
+            joined[-1][1] = w
+        else:
+            joined.append([w, w])
+    out = pd.DataFrame(
+        {
+            "start_m": [edges[a] for a, _ in joined],
+            "end_m": [edges[b + 1] for _, b in joined],
+            "lost_s": [lost[a : b + 1].sum() for a, b in joined],
+        }
+    )
+    return out.sort_values("lost_s", ascending=False, ignore_index=True).head(n)
+
+
+def format_gap(seconds: float) -> str:
+    """Signed gap, e.g. ``+12.3 s`` (behind) or ``-4.0 s`` (ahead)."""
+    return f"{seconds:+.1f} s"
+
+
 def format_duration(seconds: float) -> str:
     """``m:ss`` under an hour, ``h:mm:ss`` from an hour."""
     s = int(round(seconds))

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import plotly.graph_objects as go
 
-from strava_zwift.segments import format_duration
+from strava_zwift.segments import format_duration, format_gap
 
 # Distinct, colour-blind-friendly line colours (Okabe–Ito), in effort order.
 EFFORT_COLORS = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"]
@@ -35,5 +35,38 @@ def effort_time_figure(curves: pd.DataFrame | pd.Series) -> go.Figure:
         xaxis_title="Distance along segment (m)", yaxis_title="Elapsed time (s)",
         height=420, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
         legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+    )  # fmt: skip
+    return fig
+
+
+def gap_figure(gaps: pd.DataFrame, stretches: pd.DataFrame | None = None, reference: str = "reference") -> go.Figure:
+    """Time gap to the reference against distance along the segment, one line per column.
+
+    Above zero is behind the reference, below zero ahead. ``stretches`` (from
+    :func:`~strava_zwift.segments.worst_stretches`) are shaded with the time lost.
+    """
+    fig = go.Figure()
+    if stretches is not None:
+        for rank, s in enumerate(stretches.itertuples(), start=1):
+            fig.add_vrect(
+                x0=s.start_m, x1=s.end_m, fillcolor="#D55E00", opacity=0.15, line_width=0,
+                annotation_text=f"#{rank} {format_gap(s.lost_s)}", annotation_position="top left",
+                annotation_font_size=11,
+            )  # fmt: skip
+    fig.add_hline(y=0, line=dict(color="#555", width=1, dash="dash"))
+    for i, (name, s) in enumerate(gaps.items()):
+        color = AVERAGE_COLOR if name == "Average" else EFFORT_COLORS[i % len(EFFORT_COLORS)]
+        fig.add_trace(
+            go.Scatter(
+                x=s.index, y=s.to_numpy(), mode="lines", name=f"{name} ({format_gap(s.iloc[-1])})",
+                line=dict(color=color, width=2.5),
+                hovertemplate=f"{name}<br>%{{x:.0f}} m: %{{y:+.1f}} s<extra></extra>",
+            )  # fmt: skip
+        )
+    fig.update_layout(
+        xaxis_title="Distance along segment (m)",
+        yaxis_title=f"Seconds behind {reference} (negative: ahead)",
+        height=440, margin=dict(l=10, r=10, t=30, b=10), hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.06, x=0), showlegend=True,
     )  # fmt: skip
     return fig

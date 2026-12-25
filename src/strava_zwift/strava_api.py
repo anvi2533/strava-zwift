@@ -457,6 +457,83 @@ def recent_rides(
     return df.sort_values("start", ascending=False, ignore_index=True).head(n)
 
 
+SEGMENTS_DIR = CACHE_DIR.parent / "strava_segments"
+
+
+@dataclass
+class SegmentPR:
+    segment_id: int
+    duration_s: float
+    date: pd.Timestamp | None
+    activity_id: int | None
+
+
+def segment_pr(
+    segment_id: int,
+    client: StravaClient | None = None,
+    max_age_s: float = 7 * 24 * 3600,
+    refresh: bool = False,
+    cache_dir: Path = SEGMENTS_DIR,
+    now: float | None = None,
+) -> SegmentPR | None:
+    """Your all-time PR on a segment, from Strava's segment details (1 request).
+
+    The details are cached in ``cache_dir/<segment_id>.json`` and fetched again
+    only when older than ``max_age_s`` or ``refresh`` is set. None if you have no
+    PR on the segment.
+    """
+    now = time.time() if now is None else now
+    cache = Path(cache_dir) / f"{segment_id}.json"
+    if cache.exists() and not refresh and now - cache.stat().st_mtime <= max_age_s:
+        details = json.loads(cache.read_text(encoding="utf-8"))
+    else:
+        client = client or StravaClient()
+        details = client.get(f"/segments/{segment_id}")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(details), encoding="utf-8")
+        os.utime(cache, (now, now))
+    stats = details.get("athlete_segment_stats") or {}
+    if not stats.get("pr_elapsed_time"):
+        return None
+    return SegmentPR(
+        segment_id=int(segment_id),
+        duration_s=float(stats["pr_elapsed_time"]),
+        date=pd.Timestamp(stats["pr_date"]) if stats.get("pr_date") else None,
+        activity_id=int(stats["pr_activity_id"]) if stats.get("pr_activity_id") else None,
+    )
+
+
+def cached_segment_efforts(segment_id: int, cache_dir: Path = CACHE_DIR) -> pd.DataFrame:
+    """Every effort on one segment in the downloaded rides, fastest first (no API calls).
+
+    Columns: ``activity_id, ride, start_time, lap, duration_s, start_index, end_index``.
+    """
+    rows = []
+    for path in Path(cache_dir).glob("*.json"):
+        if not path.stem.isdigit():
+            continue
+        info = json.loads(path.read_text(encoding="utf-8"))["activity"]
+        efforts = efforts_frame(info.get("segment_efforts") or [])
+        if efforts.empty:
+            continue
+        mine = efforts[efforts["segment_id"] == segment_id]
+        for e in mine.itertuples():
+            rows.append(
+                {
+                    "activity_id": int(info["id"]),
+                    "ride": info.get("name", ""),
+                    "start_time": e.start_time,
+                    "lap": int(e.lap),
+                    "duration_s": float(e.duration_s),
+                    "start_index": int(e.start_index),
+                    "end_index": int(e.end_index),
+                }
+            )
+    cols = ["activity_id", "ride", "start_time", "lap", "duration_s", "start_index", "end_index"]
+    df = pd.DataFrame(rows, columns=cols)
+    return df.sort_values(["duration_s", "start_time"], ignore_index=True)
+
+
 def cached_rides(cache_dir: Path = CACHE_DIR) -> pd.DataFrame:
     """Rides already downloaded to ``cache_dir``, newest first (no API calls)."""
     rows = []

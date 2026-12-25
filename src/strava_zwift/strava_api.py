@@ -359,6 +359,7 @@ def efforts_frame(efforts: list[dict[str, Any]], points: pd.DataFrame | None = N
                 "start_time": pd.Timestamp(e["start_date"]).tz_convert("UTC"),
                 "duration_s": elapsed,
                 "distance_km": dist / 1000,
+                "segment_distance_km": float(seg.get("distance") or dist) / 1000,
                 "avg_power": e.get("average_watts", np.nan),
                 "avg_hr": e.get("average_heartrate", np.nan),
                 "avg_cad": e.get("average_cadence", np.nan),

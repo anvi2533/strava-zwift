@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 
@@ -63,6 +64,49 @@ def segment_efforts(efforts: pd.DataFrame, segment_id: int, points: pd.DataFrame
             "end_index": e["end_index"].astype(int).to_numpy(),
         }
     )
+
+
+def resample_effort(seg: pd.DataFrame, length_m: float, step_m: float = 10) -> pd.Series:
+    """Elapsed time at every ``step_m`` metres along a segment, from :func:`cut_effort`.
+
+    The effort's recorded distance is stretched to ``length_m`` (the segment's
+    official length), so efforts recorded a few metres shorter or longer still
+    start and finish at the same points. Time between samples is interpolated.
+    Returns a Series of seconds indexed by ``distance_m`` (0, 10, ..., length_m).
+    """
+    d = np.maximum.accumulate(seg["seg_distance_m"].to_numpy(dtype=float))
+    t = seg["seg_elapsed_s"].to_numpy(dtype=float)
+    d, first = np.unique(d, return_index=True)  # when stopped, keep the first time at each distance
+    t = t[first]
+    if len(d) < 2 or d[-1] <= 0:
+        raise ValueError("Effort has no distance to resample.")
+    d = d * (length_m / d[-1])
+    grid = np.append(np.arange(0, length_m, step_m), length_m)
+    return pd.Series(np.interp(grid, d, t), index=pd.Index(grid, name="distance_m"), name="elapsed_s")
+
+
+def effort_curves(
+    efforts: pd.DataFrame, segment_id: int, points: pd.DataFrame, step_m: float = 10
+) -> pd.DataFrame:
+    """Every effort on one segment, resampled by distance.
+
+    One column per effort (``Effort 1``, ``Effort 2``, ... in ride order), elapsed
+    seconds indexed by distance along the segment.
+    """
+    e = efforts[efforts["segment_id"] == segment_id].sort_values("start_index")
+    if e.empty:
+        raise KeyError(f"No efforts on segment {segment_id}.")
+    length_m = float(e["segment_distance_km"].iloc[0]) * 1000
+    curves = {
+        f"Effort {i}": resample_effort(cut_effort(points, row.start_index, row.end_index), length_m, step_m)
+        for i, row in enumerate(e.itertuples(), start=1)
+    }
+    return pd.DataFrame(curves)
+
+
+def average_curve(curves: pd.DataFrame) -> pd.Series:
+    """The mean elapsed time at each distance across efforts."""
+    return curves.mean(axis=1).rename("Average")
 
 
 def format_duration(seconds: float) -> str:

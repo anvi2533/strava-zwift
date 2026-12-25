@@ -8,7 +8,14 @@ import pandas as pd
 import streamlit as st
 
 from strava_zwift.maps import Highlight, choose_background, ride_figure, world_maps
-from strava_zwift.segments import format_duration, segment_efforts, segments_table
+from strava_zwift.charts import effort_time_figure
+from strava_zwift.segments import (
+    average_curve,
+    effort_curves,
+    format_duration,
+    segment_efforts,
+    segments_table,
+)
 from strava_zwift.strava_api import Ride, StravaError, cached_rides, load_ride, recent_rides
 
 OTHER = "Other ride…"
@@ -110,6 +117,17 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
         }
     )
     st.dataframe(table, hide_index=True, width="stretch")
+
+    curves = effort_curves(ride.efforts, segment_id, ride.points)
+    if len(efforts) > 1:
+        view = st.segmented_control(
+            "Show", ["All efforts", "Average"], default="All efforts", key=f"view_{ride.id}_{segment_id}"
+        )
+        if view == "Average":
+            avg = average_curve(curves)
+            st.caption(f"Average of {len(efforts)} efforts, lined up every 10 m: {format_duration(avg.iloc[-1])}")
+            curves = avg
+    st.plotly_chart(effort_time_figure(curves), width="stretch")
 
 
 def show_ride(ride: Ride) -> None:

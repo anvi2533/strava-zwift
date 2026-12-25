@@ -83,27 +83,14 @@ def pick_ride() -> int | None:
     return int(activity_id) or None
 
 
-def segment_labels(ride: Ride) -> dict[str, int]:
-    segs = segments_table(ride.efforts)
-    return {
-        f"{r.segment} · {r.distance_km:.2f} km · {r.efforts} effort{'s' if r.efforts > 1 else ''}": int(r.segment_id)
-        for r in segs.itertuples()
-    }
+def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
+    """Every segment against its default reference; ticking a row selects that segment.
 
-
-def pick_segment(ride: Ride) -> int | None:
-    labels = segment_labels(ride)
-    if not labels:
-        return None
-    choice = st.selectbox(f"Segment ({len(labels)} on this ride)", list(labels), key=f"segment_{ride.id}")
-    return labels[choice]
-
-
-def show_overview(ride: Ride) -> pd.DataFrame:
-    """Every segment against its default reference, as a read-only table."""
+    Returns the overview and the selected segment id (None when no row is ticked).
+    """
     if ride.efforts.empty:
         st.info("No Strava segments on this ride.")
-        return ride_overview(ride.efforts, {})
+        return ride_overview(ride.efforts, {}), None
     refs = {sid: default_reference(sid, warn=False) for sid in segments_table(ride.efforts)["segment_id"]}
     ov = ride_overview(ride.efforts, {sid: r["duration_s"] for sid, r in refs.items() if r})
     kinds = {"pr": "PR", "best": "Best downloaded"}
@@ -124,16 +111,20 @@ def show_overview(ride: Ride) -> pd.DataFrame:
     st.markdown("#### Segments on this ride")
     st.caption(
         "My time is the average when you rode a segment more than once. "
-        "Gap: seconds behind the reference (negative: ahead). Click a column header to sort."
+        "Gap: seconds behind the reference (negative: ahead). Tick a row to open that segment; "
+        "click a column header to sort."
     )
-    st.dataframe(
-        table, hide_index=True, width="stretch", height=35 * (len(table) + 1) + 3,
+    event = st.dataframe(
+        table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+        key=f"overview_{ride.id}", height=35 * (len(table) + 1) + 3,
         column_config={
             "Gap (s)": st.column_config.NumberColumn(format="%+.1f"),
             "Gap (%)": st.column_config.NumberColumn(format="%+.1f%%"),
         },
     )  # fmt: skip
-    return ov
+    rows = event.selection.rows if event else []
+    # Row positions refer to the original order, so sorting in the table doesn't change them.
+    return ov, (int(ov["segment_id"].iloc[rows[0]]) if rows else None)
 
 
 def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFrame) -> list[Highlight]:
@@ -291,14 +282,15 @@ def show_ride(ride: Ride) -> None:
     cols[1].metric("Moving time", f"{moving_s // 3600:.0f}:{moving_s % 3600 // 60:02.0f} h")
     cols[2].metric("Avg speed", f"{km / (moving_s / 3600):.1f} km/h")
 
-    overview = show_overview(ride)
-    segment_id = pick_segment(ride)
+    overview, segment_id = show_overview(ride)
     fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
     st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
     st.caption("Segments are coloured by their gap to the reference: green ahead, yellow level, red behind "
                "(full red at 20% slower). The selected segment has a dark outline.")
     if segment_id is not None:
         show_efforts(ride, segment_id)
+    elif not overview.empty:
+        st.info("Tick a segment in the table above to see its efforts and compare them with your PR.")
 
 
 activity_id = pick_ride()

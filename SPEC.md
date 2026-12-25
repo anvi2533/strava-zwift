@@ -62,7 +62,7 @@ Each milestone is done on its own branch and is finished when every acceptance c
 
 ### M5: Ride overview against references
 - An overview table lists every segment in the ride: my time (or average time), the reference time, the gap in seconds and percent, and the number of efforts. It can be sorted by gap.
-- The table is read-only; the segment drop-down is the only way to select a segment and open its M4 comparison.
+- Ticking a row in the table is the only way to select a segment and open its M4 comparison. With no row ticked, the map shows every segment coloured by gap.
 - The map colours each segment by its gap to the reference, from green (ahead) to red (behind).
 - Tests: the overview has one row per segment and the gaps match the M4 calculation.
 

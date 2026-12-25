@@ -165,6 +165,64 @@ def worst_stretches(gap: pd.Series, n: int = 3, window_m: float | None = None) -
     return out.sort_values("lost_s", ascending=False, ignore_index=True).head(n)
 
 
+def choose_reference(pr, cached: pd.DataFrame) -> dict | None:
+    """The default reference effort for a segment.
+
+    ``pr`` is a :class:`~strava_zwift.strava_api.SegmentPR` (or None) and
+    ``cached`` the downloaded efforts, fastest first. The Strava PR wins unless a
+    downloaded effort is faster (a PR Strava hasn't counted yet) or there is no
+    PR. Returns a dict with ``kind`` ("pr" or "best"), ``label``,
+    ``activity_id``, ``duration_s``, ``date`` and ``start_index`` (None for the
+    PR: its effort is found by time once its ride is loaded); None if there is
+    nothing to compare with.
+    """
+    best = cached.iloc[0] if cached is not None and not cached.empty else None
+    if pr is not None and pr.activity_id and (best is None or pr.duration_s <= best.duration_s):
+        date = f" · {pr.date:%Y-%m-%d}" if pr.date is not None else ""
+        return {
+            "kind": "pr", "label": f"All-time PR · {format_duration(pr.duration_s)}{date}",
+            "activity_id": int(pr.activity_id), "duration_s": float(pr.duration_s),
+            "date": pr.date, "start_index": None,
+        }  # fmt: skip
+    if best is not None:
+        return {
+            "kind": "best",
+            "label": f"Best downloaded effort · {format_duration(best.duration_s)} · {best.start_time:%Y-%m-%d}",
+            "activity_id": int(best.activity_id), "duration_s": float(best.duration_s),
+            "date": best.start_time, "start_index": int(best.start_index),
+        }  # fmt: skip
+    return None
+
+
+def ride_overview(efforts: pd.DataFrame, reference_s: dict) -> pd.DataFrame:
+    """Every segment on the ride against its reference, in ride order.
+
+    ``reference_s`` maps segment id to the reference time in seconds (missing or
+    None: no reference). "My time" is the mean of the ride's efforts on the
+    segment, the same as the M4 average's finish. Columns: ``segment_id,
+    segment, efforts, my_s, best_s, reference_s, gap_s, gap_pct``.
+    """
+    segs = segments_table(efforts)
+    if segs.empty:
+        return pd.DataFrame(
+            columns=["segment_id", "segment", "efforts", "my_s", "best_s", "reference_s", "gap_s", "gap_pct"]
+        )
+    mean_s = efforts.groupby("segment_id")["duration_s"].mean()
+    out = pd.DataFrame(
+        {
+            "segment_id": segs["segment_id"],
+            "segment": segs["segment"],
+            "efforts": segs["efforts"],
+            "my_s": segs["segment_id"].map(mean_s).astype(float),
+            "best_s": segs["best_s"].astype(float),
+            "reference_s": segs["segment_id"].map(lambda s: reference_s.get(s)).astype(float),
+        }
+    )
+    out["gap_s"] = out["my_s"] - out["reference_s"]
+    out["gap_pct"] = out["gap_s"] / out["reference_s"] * 100
+    return out
+
+
 def format_gap(seconds: float) -> str:
     """Signed gap, e.g. ``+12.3 s`` (behind) or ``-4.0 s`` (ahead)."""
     return f"{seconds:+.1f} s"

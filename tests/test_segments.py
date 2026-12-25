@@ -2,15 +2,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from strava_zwift.maps import Highlight, WorldMap, ride_figure
+from strava_zwift.maps import Highlight, WorldMap, gap_color, ride_figure
 from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
     average_curve,
+    choose_reference,
     cut_effort,
     effort_curves,
     find_effort,
     format_duration,
     resample_effort,
+    ride_overview,
     segment_efforts,
     segments_table,
     time_gap,
@@ -254,3 +256,78 @@ def test_gap_figure_marks_zero_line_and_stretches():
     assert len(fig.data) == 1
     assert fig.data[0].name == "Effort 1 (+10.0 s)"
     assert len(fig.layout.shapes) == 4  # 3 stretches and the zero line
+
+
+def test_overview_has_one_row_per_segment_in_ride_order(efforts):
+    ov = ride_overview(efforts, {1: 16.0, 2: 50.0})
+    assert list(ov["segment"]) == ["Sprint", "Climb"]
+    assert list(ov["efforts"]) == [3, 1]
+    assert list(ov["my_s"]) == [20, 40]  # the sprint's three efforts average 20 s
+    assert list(ov["best_s"]) == [18, 40]
+
+
+def test_overview_gaps_match_the_m4_calculation(efforts, points):
+    # The reference: an effort on the Sprint taking 16 s.
+    ref_points = pd.DataFrame({"elapsed_s": np.arange(17.0), "distance_m": np.linspace(0, 200, 17)})
+    ref = resample_effort(cut_effort(ref_points, 0, 16), 200)
+    m4_gap = time_gap(average_curve(effort_curves(efforts, 1, points)), ref).iloc[-1, 0]
+    ov = ride_overview(efforts, {1: ref.iloc[-1]})
+    assert ov.loc[ov["segment"] == "Sprint", "gap_s"].item() == pytest.approx(m4_gap)
+    assert ov.loc[ov["segment"] == "Sprint", "gap_pct"].item() == pytest.approx(25)
+
+
+def test_overview_without_a_reference_has_no_gap(efforts):
+    ov = ride_overview(efforts, {1: 16.0})
+    climb = ov[ov["segment"] == "Climb"].iloc[0]
+    assert np.isnan(climb["reference_s"]) and np.isnan(climb["gap_s"])
+
+
+class PR:
+    def __init__(self, duration_s, activity_id=99, date=None):
+        self.duration_s, self.activity_id, self.date = duration_s, activity_id, date or pd.Timestamp("2025-11-02")
+
+
+def downloaded(*durations):
+    return pd.DataFrame(
+        {
+            "activity_id": range(1, len(durations) + 1), "duration_s": sorted(durations),
+            "start_time": pd.Timestamp("2026-12-24", tz="UTC"), "start_index": 100, "lap": 1,
+        }
+    )  # fmt: skip
+
+
+def test_reference_is_the_strava_pr_by_default():
+    ref = choose_reference(PR(161), downloaded(197, 198))
+    assert ref["kind"] == "pr" and ref["duration_s"] == 161 and ref["activity_id"] == 99
+    assert ref["label"] == "All-time PR · 2:41 · 2025-11-02"
+
+
+def test_faster_downloaded_effort_beats_a_stale_pr():
+    ref = choose_reference(PR(161), downloaded(150, 198))
+    assert ref["kind"] == "best" and ref["duration_s"] == 150
+
+
+def test_reference_without_pr_or_downloads():
+    assert choose_reference(None, downloaded(197))["kind"] == "best"
+    assert choose_reference(None, downloaded()) is None
+
+
+@pytest.mark.parametrize("pct, color", [(-20, "#1a9850"), (-50, "#1a9850"), (0, "#fee08b"), (20, "#d73027"), (35, "#d73027")])
+def test_gap_colour_runs_from_green_to_red(pct, color):
+    assert gap_color(pct) == color
+
+
+def test_gap_colour_is_grey_without_a_gap():
+    assert gap_color(np.nan) == "#9e9e9e"
+
+
+def test_selected_coloured_segment_gets_an_outline(points):
+    wm = WorldMap(world="w", image_path=None, width=100, height=100,
+                  north=-11.6, west=166.9, south=-11.7, east=167.0)  # fmt: skip
+    hl = [
+        Highlight("Climb", points["lat"][20:61], points["lon"][20:61], selected=True, color="#d73027"),
+        Highlight("Sprint", points["lat"][10:31], points["lon"][10:31], color="#1a9850"),
+    ]
+    fig, _ = ride_figure(points, "Ride", [wm], hl)
+    assert [t.name for t in fig.data] == ["Sprint", "Climb", "Climb", "Route"]
+    assert fig.data[1].line.color == "#222222" and fig.data[2].line.color == "#d73027"

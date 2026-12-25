@@ -24,7 +24,7 @@ from PIL import Image
 from strava_zwift.strava_api import PROJECT_DIR
 
 MAPS_DIR = PROJECT_DIR / "maps"
-ROUTE_COLOR = "#e8340c"
+ROUTE_COLOR = "#ffffff"  # white, so the gap colours of the segments under it stand out
 SEGMENT_COLOR = "#ffd400"
 SELECTED_COLOR = "#7b2cbf"
 Image.MAX_IMAGE_PIXELS = None  # world maps are large, and they are our own files
@@ -38,12 +38,37 @@ class Highlight:
     lat: np.ndarray
     lon: np.ndarray
     selected: bool = False
+    color: str | None = None  # e.g. from gap_color(); None uses the default colours
+    hover: str | None = None  # hover text; defaults to the name
 
 
-def _highlight_style(h: Highlight) -> dict:
+GAP_COLORS = [(-1.0, (26, 152, 80)), (0.0, (254, 224, 139)), (1.0, (215, 48, 39))]  # green, yellow, red
+
+
+def gap_color(gap_pct: float, limit_pct: float = 20) -> str:
+    """Green when ahead of the reference, yellow when level, red when behind.
+
+    Full green/red at ``limit_pct`` percent ahead/behind; grey when unknown.
+    """
+    if gap_pct is None or np.isnan(gap_pct):
+        return "#9e9e9e"
+    t = float(np.clip(gap_pct / limit_pct, -1, 1))
+    (t0, c0), (t1, c1) = (GAP_COLORS[0], GAP_COLORS[1]) if t <= 0 else (GAP_COLORS[1], GAP_COLORS[2])
+    f = (t - t0) / (t1 - t0)
+    return "#" + "".join(f"{round(a + (b - a) * f):02x}" for a, b in zip(c0, c1))
+
+
+def _highlight_styles(h: Highlight) -> list[dict]:
+    """Line styles to draw for one highlight, bottom first.
+
+    A coloured selected segment gets a dark outline, so it stands out from the
+    others while keeping its gap colour.
+    """
+    if h.color is None:
+        return [dict(color=SELECTED_COLOR, width=11)] if h.selected else [dict(color=SEGMENT_COLOR, width=8)]
     if h.selected:
-        return dict(color=SELECTED_COLOR, width=11)
-    return dict(color=SEGMENT_COLOR, width=8)
+        return [dict(color="#222222", width=18), dict(color=h.color, width=12)]
+    return [dict(color=h.color, width=10)]
 
 
 def _ordered(highlights) -> list[Highlight]:
@@ -175,15 +200,16 @@ def world_figure(
     )  # fmt: skip
     for h in _ordered(highlights):
         hx, hy = wm.to_pixels(h.lat, h.lon)
-        fig.add_trace(
-            go.Scatter(
-                x=hx, y=hy, mode="lines", line=_highlight_style(h), opacity=0.85,
-                name=h.name, hovertemplate=f"{h.name}<extra></extra>",
-            )  # fmt: skip
-        )
+        for style in _highlight_styles(h):
+            fig.add_trace(
+                go.Scatter(
+                    x=hx, y=hy, mode="lines", line=style, opacity=0.9,
+                    name=h.name, hovertemplate=f"{h.hover or h.name}<extra></extra>",
+                )  # fmt: skip
+            )
     fig.add_trace(
         go.Scatter(
-            x=x, y=y, mode="lines", line=dict(color=ROUTE_COLOR, width=3),
+            x=x, y=y, mode="lines", line=dict(color=ROUTE_COLOR, width=2),
             name="Route", hoverinfo="skip",
         )  # fmt: skip
     )
@@ -204,16 +230,17 @@ def osm_figure(points: pd.DataFrame, highlights=()) -> go.Figure:
     zoom = float(np.clip(np.log2(360 / span) - 1.2, 1, 17))
     fig = go.Figure()
     for h in _ordered(highlights):
-        fig.add_trace(
-            go.Scattermap(
-                lat=h.lat, lon=h.lon, mode="lines", line=_highlight_style(h), opacity=0.85,
-                name=h.name, hovertemplate=f"{h.name}<extra></extra>",
-            )  # fmt: skip
-        )
+        for style in _highlight_styles(h):
+            fig.add_trace(
+                go.Scattermap(
+                    lat=h.lat, lon=h.lon, mode="lines", line=style, opacity=0.9,
+                    name=h.name, hovertemplate=f"{h.hover or h.name}<extra></extra>",
+                )  # fmt: skip
+            )
     fig.add_trace(
         go.Scattermap(
             lat=p["lat"], lon=p["lon"], mode="lines",
-            line=dict(color=ROUTE_COLOR, width=3), name="Route", hoverinfo="skip",
+            line=dict(color=ROUTE_COLOR, width=2), name="Route", hoverinfo="skip",
         )  # fmt: skip
     )
     fig.update_layout(

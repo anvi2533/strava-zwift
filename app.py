@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import urllib.error
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
-from strava_zwift.maps import Highlight, choose_background, ride_figure, world_maps
+from strava_zwift.maps import Highlight, choose_background, gap_color, ride_figure, world_maps
 from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
     average_curve,
+    choose_reference,
     cut_effort,
     effort_curves,
     find_effort,
     format_duration,
     format_gap,
     resample_effort,
+    ride_overview,
     segment_efforts,
     segments_table,
     time_gap,
@@ -80,21 +83,71 @@ def pick_ride() -> int | None:
     return int(activity_id) or None
 
 
-def pick_segment(ride: Ride) -> int | None:
+def segment_labels(ride: Ride) -> dict[str, int]:
     segs = segments_table(ride.efforts)
-    if segs.empty:
-        st.info("No Strava segments on this ride.")
-        return None
-    labels = {
+    return {
         f"{r.segment} · {r.distance_km:.2f} km · {r.efforts} effort{'s' if r.efforts > 1 else ''}": int(r.segment_id)
         for r in segs.itertuples()
     }
-    choice = st.selectbox(f"Segment ({len(segs)} on this ride)", list(labels), key=f"segment_{ride.id}")
+
+
+def pick_segment(ride: Ride) -> int | None:
+    labels = segment_labels(ride)
+    if not labels:
+        return None
+    choice = st.selectbox(f"Segment ({len(labels)} on this ride)", list(labels), key=f"segment_{ride.id}",
+                          help="Or click a row in the overview above.")  # fmt: skip
     return labels[choice]
 
 
-def segment_highlights(ride: Ride, selected_id: int | None) -> list[Highlight]:
-    """Every segment effort to mark on the map.
+def show_overview(ride: Ride) -> pd.DataFrame:
+    """Every segment against its default reference; clicking a row selects the segment."""
+    if ride.efforts.empty:
+        st.info("No Strava segments on this ride.")
+        return ride_overview(ride.efforts, {})
+    refs = {sid: default_reference(sid, warn=False) for sid in segments_table(ride.efforts)["segment_id"]}
+    ov = ride_overview(ride.efforts, {sid: r["duration_s"] for sid, r in refs.items() if r})
+    kinds = {"pr": "PR", "best": "Best downloaded"}
+    table = pd.DataFrame(
+        {
+            "Segment": ov["segment"],
+            "Efforts": ov["efforts"],
+            "My time": ov["my_s"].map(format_duration),
+            "Best": ov["best_s"].map(format_duration),
+            "Reference": [
+                f"{format_duration(r['duration_s'])} ({kinds[r['kind']]})" if r else "–"
+                for r in (refs.get(sid) for sid in ov["segment_id"])
+            ],
+            "Gap (s)": ov["gap_s"].round(1),
+            "Gap (%)": ov["gap_pct"].round(1),
+        }
+    )
+    st.markdown("#### Segments on this ride")
+    st.caption(
+        "My time is the average when you rode a segment more than once. "
+        "Gap: seconds behind the reference (negative: ahead). Click a column header to sort, a row to open it."
+    )
+    event = st.dataframe(
+        table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+        key=f"overview_{ride.id}", height=35 * (len(table) + 1) + 3,
+        column_config={
+            "Gap (s)": st.column_config.NumberColumn(format="%+.1f"),
+            "Gap (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+        },
+    )  # fmt: skip
+    rows = event.selection.rows if event else []
+    picked = int(ov["segment_id"].iloc[rows[0]]) if rows else None
+    last_key = f"overview_last_{ride.id}"
+    if picked is not None and picked != st.session_state.get(last_key):
+        # A new row was clicked: select that segment in the picker below.
+        label = next(lbl for lbl, sid in segment_labels(ride).items() if sid == picked)
+        st.session_state[f"segment_{ride.id}"] = label
+    st.session_state[last_key] = picked
+    return ov
+
+
+def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFrame) -> list[Highlight]:
+    """Every segment effort to mark on the map, coloured by the segment's gap to its reference.
 
     Segments covering most of the ride (e.g. a whole Zwift route) are marked
     only when selected; otherwise they would hide the shorter segments.
@@ -102,18 +155,29 @@ def segment_highlights(ride: Ride, selected_id: int | None) -> list[Highlight]:
     p, e = ride.points, ride.efforts
     if e.empty:
         return []
+    gaps = overview.set_index("segment_id")
     ride_km = p["distance_m"].iloc[-1] / 1000
     lat, lon = p["lat"].to_numpy(), p["lon"].to_numpy()
-    return [
-        Highlight(
-            name=f"{row.segment} (effort {row.lap})",
-            lat=lat[int(row.start_index) : int(row.end_index) + 1],
-            lon=lon[int(row.start_index) : int(row.end_index) + 1],
-            selected=row.segment_id == selected_id,
+    out = []
+    for row in e.itertuples():
+        if row.segment_id != selected_id and row.distance_km >= 0.8 * ride_km:
+            continue
+        g = gaps.loc[row.segment_id] if row.segment_id in gaps.index else None
+        has_gap = g is not None and not pd.isna(g["gap_s"])
+        hover = f"{row.segment} (effort {row.lap})"
+        if has_gap:
+            hover += f"<br>Gap to reference: {format_gap(g['gap_s'])} ({g['gap_pct']:+.1f}%)"
+        out.append(
+            Highlight(
+                name=f"{row.segment} (effort {row.lap})",
+                lat=lat[int(row.start_index) : int(row.end_index) + 1],
+                lon=lon[int(row.start_index) : int(row.end_index) + 1],
+                selected=row.segment_id == selected_id,
+                color=gap_color(g["gap_pct"] if has_gap else np.nan),
+                hover=hover,
+            )
         )
-        for row in e.itertuples()
-        if row.segment_id == selected_id or row.distance_km < 0.8 * ride_km
-    ]
+    return out
 
 
 def show_efforts(ride: Ride, segment_id: int) -> None:
@@ -145,31 +209,23 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
     show_comparison(ride, segment_id, curves)
 
 
-def reference_options(segment_id: int) -> list[dict]:
-    """Reference efforts to compare with: the all-time PR first, then every downloaded effort."""
-    cached = cached_segment_efforts(segment_id)
+def default_reference(segment_id: int, warn: bool = True) -> dict | None:
+    """The PR on the segment, or the best downloaded effort if there's no (faster) PR."""
     try:
         pr = segment_pr(segment_id)
     except (StravaError, urllib.error.URLError) as e:
-        st.warning(f"Couldn't get your PR from Strava; using your best downloaded effort. ({e})")
+        if warn:
+            st.warning(f"Couldn't get your PR from Strava; using your best downloaded effort. ({e})")
         pr = None
-    options = []
-    best = cached.iloc[0] if not cached.empty else None
-    if pr and pr.activity_id and (best is None or pr.duration_s <= best.duration_s):
-        date = f" · {pr.date:%Y-%m-%d}" if pr.date is not None else ""
-        options.append(
-            {"label": f"All-time PR · {format_duration(pr.duration_s)}{date}",
-             "activity_id": pr.activity_id, "duration_s": pr.duration_s, "start_index": None}
-        )  # fmt: skip
-    elif best is not None:
-        options.append(
-            {"label": f"Best downloaded effort · {format_duration(best.duration_s)} · {best.start_time:%Y-%m-%d}",
-             "activity_id": int(best.activity_id), "duration_s": best.duration_s,
-             "start_index": int(best.start_index)}
-        )  # fmt: skip
-    skipped = not options
-    for e in cached.itertuples():
-        first = options[0] if options else None
+    return choose_reference(pr, cached_segment_efforts(segment_id))
+
+
+def reference_options(segment_id: int) -> list[dict]:
+    """Reference efforts to compare with: the default (PR) first, then every downloaded effort."""
+    first = default_reference(segment_id)
+    options = [first] if first else []
+    skipped = first is None
+    for e in cached_segment_efforts(segment_id).itertuples():
         same_as_first = first and int(e.activity_id) == first["activity_id"] and (
             int(e.start_index) == first["start_index"]
             if first["start_index"] is not None
@@ -245,9 +301,12 @@ def show_ride(ride: Ride) -> None:
     cols[1].metric("Moving time", f"{moving_s // 3600:.0f}:{moving_s % 3600 // 60:02.0f} h")
     cols[2].metric("Avg speed", f"{km / (moving_s / 3600):.1f} km/h")
 
+    overview = show_overview(ride)
     segment_id = pick_segment(ride)
-    fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id))
+    fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
     st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
+    st.caption("Segments are coloured by their gap to the reference: green ahead, yellow level, red behind "
+               "(full red at 20% slower). The selected segment has a dark outline.")
     if segment_id is not None:
         show_efforts(ride, segment_id)
 

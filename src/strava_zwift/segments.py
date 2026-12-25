@@ -194,6 +194,52 @@ def choose_reference(pr, cached: pd.DataFrame) -> dict | None:
     return None
 
 
+def average_by_ride(cached: pd.DataFrame) -> pd.DataFrame:
+    """Each downloaded ride's average time on a segment, best average first.
+
+    ``cached`` comes from :func:`~strava_zwift.strava_api.cached_segment_efforts`.
+    Columns: ``activity_id, ride, start_time, laps, mean_s``.
+    """
+    cols = ["activity_id", "ride", "start_time", "laps", "mean_s"]
+    if cached.empty:
+        return pd.DataFrame(columns=cols)
+    g = cached.groupby("activity_id")
+    out = pd.DataFrame(
+        {
+            "ride": g["ride"].first(),
+            "start_time": g["start_time"].min(),
+            "laps": g.size(),
+            "mean_s": g["duration_s"].mean(),
+        }
+    ).reset_index()
+    return out.sort_values(["mean_s", "start_time"], ignore_index=True)[cols]
+
+
+def previous_rides(cached: pd.DataFrame, before: pd.Timestamp, n: int = 3) -> pd.DataFrame:
+    """The ``n`` most recent downloaded rides on a segment that started before ``before``.
+
+    ``cached`` comes from :func:`~strava_zwift.strava_api.cached_segment_efforts`;
+    ``before`` is the start of the ride being viewed. Newest first. Columns:
+    ``activity_id, start_time, laps, mean_s, best_s, best_start_index``.
+    """
+    cols = ["activity_id", "start_time", "laps", "mean_s", "best_s", "best_start_index"]
+    if cached.empty:
+        return pd.DataFrame(columns=cols)
+    rows = []
+    for activity_id, e in cached.groupby("activity_id"):
+        start = e["start_time"].min()
+        if start >= before:
+            continue
+        best = e.loc[e["duration_s"].idxmin()]
+        rows.append(
+            {"activity_id": int(activity_id), "start_time": start, "laps": len(e),
+             "mean_s": e["duration_s"].mean(), "best_s": best["duration_s"],
+             "best_start_index": int(best["start_index"])}
+        )  # fmt: skip
+    out = pd.DataFrame(rows, columns=cols)
+    return out.sort_values("start_time", ascending=False, ignore_index=True).head(n)
+
+
 def ride_overview(efforts: pd.DataFrame, reference_s: dict) -> pd.DataFrame:
     """Every segment on the ride against its reference, in ride order.
 

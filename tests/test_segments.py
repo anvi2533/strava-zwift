@@ -5,12 +5,14 @@ import pytest
 from strava_zwift.maps import Highlight, WorldMap, gap_color, ride_figure
 from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
+    average_by_ride,
     average_curve,
     choose_reference,
     cut_effort,
     effort_curves,
     find_effort,
     format_duration,
+    previous_rides,
     resample_effort,
     ride_overview,
     segment_efforts,
@@ -331,3 +333,77 @@ def test_selected_coloured_segment_gets_an_outline(points):
     fig, _ = ride_figure(points, "Ride", [wm], hl)
     assert [t.name for t in fig.data] == ["Sprint", "Climb", "Climb", "Route"]
     assert fig.data[1].line.color == "#222222" and fig.data[2].line.color == "#d73027"
+
+
+def test_average_by_ride_groups_laps_best_average_first():
+    cached = pd.DataFrame(
+        {
+            "activity_id": [1, 1, 1, 2, 2, 3],
+            "ride": ["A", "A", "A", "B", "B", "C"],
+            "start_time": pd.to_datetime(["2026-12-01 10:00", "2026-12-01 10:10", "2026-12-01 10:20",
+                                          "2026-12-05 10:00", "2026-12-05 10:10", "2026-12-09 10:00"], utc=True),
+            "lap": [1, 2, 3, 1, 2, 1],
+            "duration_s": [200.0, 210.0, 220.0, 190.0, 200.0, 199.0],
+        }
+    )  # fmt: skip
+    avg = average_by_ride(cached)
+    assert list(avg["activity_id"]) == [2, 3, 1]
+    assert list(avg["laps"]) == [2, 1, 3]
+    assert list(avg["mean_s"]) == [195, 199, 210]
+    assert avg["start_time"].iloc[2] == pd.Timestamp("2026-12-01 10:00", tz="UTC")
+
+
+def test_average_by_ride_of_no_efforts():
+    assert average_by_ride(pd.DataFrame(columns=["activity_id", "ride", "start_time", "lap", "duration_s"])).empty
+
+
+def test_average_against_average_reference(efforts, points):
+    # Comparing a ride's average with another ride's average uses the same distance grid.
+    mine = average_curve(effort_curves(efforts, 1, points))
+    ref = mine - 2  # a reference average 2 s faster throughout
+    gap = time_gap(mine, ref)
+    assert list(gap.columns) == ["Average"]
+    assert (gap["Average"] == 2).all()
+
+
+def efforts_on_days(*days_and_times):
+    rows = []
+    for activity_id, (day, times) in enumerate(days_and_times, start=1):
+        for lap, t in enumerate(times, start=1):
+            rows.append({"activity_id": activity_id, "ride": f"Ride {activity_id}",
+                         "start_time": pd.Timestamp(f"2026-12-{day:02d} 10:{lap:02d}", tz="UTC"),
+                         "lap": lap, "duration_s": float(t), "start_index": 100 * lap})  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_previous_rides_are_the_3_most_recent_before_this_ride():
+    cached = efforts_on_days((1, [200]), (5, [210, 190, 220]), (9, [205]), (12, [199, 201]), (20, [180]))
+    prev = previous_rides(cached, before=pd.Timestamp("2026-12-20 09:00", tz="UTC"))
+    assert [t.day for t in prev["start_time"]] == [12, 9, 5]
+    assert list(prev["laps"]) == [2, 1, 3]
+    assert list(prev["mean_s"]) == pytest.approx([200, 205, 620 / 3])
+    assert list(prev["best_s"]) == [199, 205, 190]
+    assert list(prev["best_start_index"]) == [100, 100, 200]  # the 190 s lap was lap 2
+
+
+def test_previous_rides_skips_this_ride_and_later_ones():
+    cached = efforts_on_days((1, [200]), (20, [180]), (24, [170]))
+    prev = previous_rides(cached, before=pd.Timestamp("2026-12-20 09:00", tz="UTC"))
+    assert [t.day for t in prev["start_time"]] == [1]
+
+
+def test_previous_rides_when_there_are_none():
+    cached = efforts_on_days((20, [180]))
+    assert previous_rides(cached, before=pd.Timestamp("2026-12-20 09:00", tz="UTC")).empty
+
+
+def test_previous_rides_are_dashed_lines_in_both_charts():
+    distance = np.arange(0, 101, 10.0)
+    mine = pd.DataFrame({"Effort 1": distance / 10}, index=distance)
+    previous = pd.DataFrame({"12 Dec": distance / 9, "09 Dec": distance / 8}, index=distance)
+    fig = effort_time_figure(mine, previous)
+    assert [t.name for t in fig.data] == ["12 Dec (0:11)", "09 Dec (0:12)", "Effort 1 (0:10)"]
+    assert fig.data[0].line.dash == "dash" and fig.data[2].line.dash is None
+    ref = pd.Series(distance / 20, index=distance)
+    gaps = gap_figure(mine.sub(ref, axis=0), previous=previous.sub(ref, axis=0))
+    assert [t.name for t in gaps.data][:2] == ["12 Dec (+6.1 s)", "09 Dec (+7.5 s)"]

@@ -422,6 +422,54 @@ def load_rides(
     return [load_ride(a["id"], client) for a in reversed(items)]
 
 
+RIDE_TYPES = {
+    "Ride", "VirtualRide", "GravelRide", "MountainBikeRide",
+    "EBikeRide", "EMountainBikeRide", "Velomobile", "Handcycle",
+}  # fmt: skip
+RECENT_FILE = CACHE_DIR.parent / "recent_activities.json"
+
+
+def recent_rides(
+    n: int = 5,
+    client: StravaClient | None = None,
+    max_age_s: float = 3600,
+    refresh: bool = False,
+    cache_file: Path = RECENT_FILE,
+    now: float | None = None,
+) -> pd.DataFrame:
+    """Your ``n`` latest rides of any ride type, newest first, as :func:`activities_frame`.
+
+    The activity list is cached in ``cache_file`` and fetched again (one request)
+    only when it is older than ``max_age_s`` or ``refresh`` is set.
+    """
+    now = time.time() if now is None else now
+    cached = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else None
+    if refresh or cached is None or now - cached["fetched_at"] > max_age_s:
+        client = client or StravaClient()
+        cached = {"fetched_at": now, "items": client.list_activities(30)}
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(cached), encoding="utf-8")
+    items = [a for a in cached["items"] if a.get("sport_type") in RIDE_TYPES]
+    df = activities_frame(items)
+    if df.empty:
+        return df
+    return df.sort_values("start", ascending=False, ignore_index=True).head(n)
+
+
+def cached_rides(cache_dir: Path = CACHE_DIR) -> pd.DataFrame:
+    """Rides already downloaded to ``cache_dir``, newest first (no API calls)."""
+    rows = []
+    for path in cache_dir.glob("*.json"):
+        if not path.stem.isdigit():
+            continue
+        info = json.loads(path.read_text(encoding="utf-8"))["activity"]
+        rows.append(info)
+    df = activities_frame(rows)
+    if df.empty:
+        return df
+    return df.sort_values("start", ascending=False, ignore_index=True)
+
+
 # --------------------------------------------------------------------------
 # Command line
 # --------------------------------------------------------------------------

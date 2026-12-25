@@ -4,7 +4,7 @@ Pull my Strava rides, let me focus on one of them. If the ride involves segments
 ## Scope
 I'm only interested in time and location right now, i.e. speed. I want to compare average efforts for one segment and see where I need to improve to beat my PR.
 
-Out of scope for now: HR, watts, cadence, a database, deployment, multi-user support.
+Out of scope for now: HR beyond the start and end of efforts, watts, cadence, a database, deployment, multi-user support.
 
 ## Inputs and Outputs
 - Source: the Strava API. Client ID and secret are in the untracked `.env` file; tokens are in the untracked `.strava_token.json`.
@@ -24,6 +24,7 @@ Out of scope for now: HR, watts, cadence, a database, deployment, multi-user sup
 - **Where faster or slower:** a time-gap chart. The x-axis is distance along the segment (m); the y-axis is the gap to the reference in seconds (effort time minus reference time; negative means ahead). The gap's slope shows where time is lost or gained.
 - **Average reference:** when "Average" is chosen, the reference is an average too: a downloaded ride's efforts on the segment, averaged the same way. It defaults to the ride with the best average; any downloaded ride's average can be chosen instead.
 - **Previous rides:** an option adds my 3 most recent downloaded rides on the segment before the viewed ride, as dashed lines in both the time chart and the gap chart, to show progress day by day. In Average mode each ride's average is shown, otherwise its best effort.
+- **Heart rate:** HR at the start and end of each effort comes from the HR stream already downloaded with each ride (no extra API calls). Readings of 0 are sensor dropouts; the nearest valid reading within 5 s is used, otherwise it shows as "–". It follows the mode: one row per effort under "All efforts", the mean start and end under "Average", plus a row per previous ride when those are shown.
 - **Reference:** defaults to my all-time PR on the segment, found through Strava's PR stats for the segment. If the PR's ride isn't cached, fetch it (2 calls) and cache it. I can instead choose any effort on the same segment from the cached rides.
 - **Ride list:** all ride types (outdoor and Zwift), not only `VirtualRide`. The recent-rides list is cached and refreshed at most once per hour or by a "Refresh" button.
 - **Zwift map background:** the Watopia map image `maps/watopia-DDvPRN-z.png` (8192×6144, git-ignored), calibrated by `maps/watopia.json`. That file holds the image bounds (north -11.62597, west 166.87747, south -11.74087, east 167.03255), taken from ZwiftMap's world definition. Pixel position is linear in lat/lon: `x = (lon - west) / (east - west) * width`, `y = (north - lat) / (north - south) * height`. The map background colour is `#0884e2`.

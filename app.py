@@ -19,6 +19,7 @@ from strava_zwift.segments import (
     find_effort,
     format_duration,
     format_gap,
+    hr_summary,
     previous_rides,
     resample_effort,
     ride_overview,
@@ -175,6 +176,8 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
             "Starts at (km)": efforts["start_km"].round(2),
             "Starts at (ride time)": efforts["start_ride_s"].map(format_duration),
             "PR rank": efforts["pr_rank"].fillna("–"),
+            "HR start (bpm)": efforts["hr_start"].map(format_bpm),
+            "HR end (bpm)": efforts["hr_end"].map(format_bpm),
         }
     )
     st.dataframe(table, hide_index=True, width="stretch")
@@ -190,35 +193,66 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
             avg = average_curve(curves)
             st.caption(f"Average of {len(efforts)} efforts, lined up every 10 m: {format_duration(avg.iloc[-1])}")
             curves = avg
-    previous = None
+    previous, previous_hr = None, None
     if st.checkbox("Show my 3 previous rides", key="show_previous",
                    help="Your 3 most recent downloaded rides on this segment before this one, as dashed lines: "
                         "each ride's average in Average mode, otherwise its best effort."):  # fmt: skip
-        previous = previous_curves(ride, segment_id, average)
+        previous, previous_hr = previous_curves(ride, segment_id, average)
         if previous is None:
             st.caption("No earlier downloaded rides on this segment.")
     st.plotly_chart(effort_time_figure(curves, previous), width="stretch")
+    show_hr(hr_summary(efforts, average), previous_hr)
     show_comparison(ride, segment_id, curves, average, previous)
 
 
-def previous_curves(ride: Ride, segment_id: int, average: bool) -> pd.DataFrame | None:
-    """The 3 previous rides on the segment, newest first: each ride's average, or its best effort."""
+def format_bpm(bpm: float) -> str:
+    return "–" if pd.isna(bpm) else f"{bpm:.0f}"
+
+
+def show_hr(current: pd.DataFrame, previous: pd.DataFrame | None) -> None:
+    """Heart rate at the start and end, for the same lines as the chart above."""
+    rows = pd.concat([current, previous]) if previous is not None else current
+    st.markdown("##### Heart rate")
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "": rows["name"],
+                "HR start (bpm)": rows["hr_start"].map(format_bpm),
+                "HR end (bpm)": rows["hr_end"].map(format_bpm),
+                "Rise (bpm)": rows["hr_rise"].map(lambda v: "–" if pd.isna(v) else f"{v:+.0f}"),
+            }
+        ),
+        hide_index=True, width="stretch",
+    )  # fmt: skip
+    st.caption("Heart rate when the effort starts and finishes. In Average mode, the mean over the efforts.")
+
+
+def previous_curves(ride: Ride, segment_id: int, average: bool) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    """The 3 previous rides on the segment, newest first: each ride's average, or its best effort.
+
+    Returns their curves (one column per ride) and their heart rate at start and end.
+    """
     prev = previous_rides(cached_segment_efforts(segment_id), before=ride.start_time)
     if prev.empty:
-        return None
-    columns = {}
+        return None, None
+    columns, hr_rows = {}, []
     for r in prev.itertuples():
         other = get_ride(r.activity_id)  # downloaded already, so no API call
+        other_efforts = segment_efforts(other.efforts, segment_id, other.points)
         if average:
             name = f"{r.start_time:%d %b} average" if r.laps > 1 else f"{r.start_time:%d %b}"
             columns[name] = average_curve(effort_curves(other.efforts, segment_id, other.points))
+            hr = hr_summary(other_efforts, average=True)
         else:
             name = f"{r.start_time:%d %b} best" if r.laps > 1 else f"{r.start_time:%d %b}"
             e = other.efforts
             row = next(e[(e["segment_id"] == segment_id) & (e["start_index"] == r.best_start_index)].itertuples())
             length_m = float(row.segment_distance_km) * 1000
             columns[name] = resample_effort(cut_effort(other.points, row.start_index, row.end_index), length_m)
-    return pd.DataFrame(columns)
+            best = other_efforts[other_efforts["start_index"] == r.best_start_index]
+            hr = hr_summary(best, average=True)  # a single effort: its own start and end
+        hr_rows.append(hr.assign(name=name))
+    return pd.DataFrame(columns), pd.concat(hr_rows, ignore_index=True)
 
 
 def default_reference(segment_id: int, warn: bool = True) -> dict | None:

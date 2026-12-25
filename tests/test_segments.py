@@ -12,6 +12,8 @@ from strava_zwift.segments import (
     effort_curves,
     find_effort,
     format_duration,
+    hr_at,
+    hr_summary,
     previous_rides,
     resample_effort,
     ride_overview,
@@ -407,3 +409,44 @@ def test_previous_rides_are_dashed_lines_in_both_charts():
     ref = pd.Series(distance / 20, index=distance)
     gaps = gap_figure(mine.sub(ref, axis=0), previous=previous.sub(ref, axis=0))
     assert [t.name for t in gaps.data][:2] == ["12 Dec (+6.1 s)", "09 Dec (+7.5 s)"]
+
+
+def hr_points(hr):
+    return pd.DataFrame({"hr": np.array(hr, dtype=float)})
+
+
+def test_hr_at_reads_the_point():
+    assert hr_at(hr_points([120, 130, 140]), 1) == 130
+
+
+def test_hr_at_skips_dropouts_to_the_nearest_reading():
+    points = hr_points([120, 0, 0, 0, 150])
+    assert hr_at(points, 1) == 120  # 1 point back beats 3 forward
+    assert hr_at(points, 3) == 150
+
+
+def test_hr_at_is_missing_beyond_the_window_or_without_a_sensor():
+    assert np.isnan(hr_at(hr_points([0] * 20 + [150]), 5))
+    assert np.isnan(hr_at(pd.DataFrame({"distance_m": [0.0, 10.0]}), 0))
+
+
+def test_segment_efforts_have_hr_at_start_and_end(efforts, points):
+    points = points.assign(hr=100 + np.arange(len(points), dtype=float))
+    sprint = segment_efforts(efforts, 1, points)
+    assert list(sprint["hr_start"]) == [110, 140, 170]
+    assert list(sprint["hr_end"]) == [130, 158, 192]
+
+
+def test_segment_efforts_without_hr_are_missing(efforts, points):
+    sprint = segment_efforts(efforts, 1, points)
+    assert sprint["hr_start"].isna().all() and sprint["hr_end"].isna().all()
+
+
+def test_hr_summary_follows_the_mode():
+    efforts = pd.DataFrame({"effort": [1, 2], "hr_start": [150.0, 160.0], "hr_end": [170.0, np.nan]})
+    each = hr_summary(efforts, average=False)
+    assert list(each["name"]) == ["Effort 1", "Effort 2"]
+    assert each["hr_rise"].iloc[0] == 20 and np.isnan(each["hr_rise"].iloc[1])
+    avg = hr_summary(efforts, average=True)
+    assert list(avg["name"]) == ["Average"]
+    assert avg["hr_start"].iloc[0] == 155 and avg["hr_end"].iloc[0] == 170

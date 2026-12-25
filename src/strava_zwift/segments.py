@@ -47,11 +47,13 @@ def segment_efforts(efforts: pd.DataFrame, segment_id: int, points: pd.DataFrame
     """This ride's efforts on one segment, one row per effort, in ride order.
 
     Columns: ``effort, duration_s, avg_speed_kmh, start_km, start_ride_s, pr_rank,
-    start_index, end_index``. ``start_km`` and ``start_ride_s`` say where in the
-    ride the effort began.
+    start_index, end_index, hr_start, hr_end``. ``start_km`` and ``start_ride_s``
+    say where in the ride the effort began; ``hr_start``/``hr_end`` are the heart
+    rate (bpm) when it began and ended (see :func:`hr_at`).
     """
     e = efforts[efforts["segment_id"] == segment_id].sort_values("start_index")
     start_idx = e["start_index"].astype(int).to_numpy()
+    end_idx = e["end_index"].astype(int).to_numpy()
     return pd.DataFrame(
         {
             "effort": range(1, len(e) + 1),
@@ -61,9 +63,52 @@ def segment_efforts(efforts: pd.DataFrame, segment_id: int, points: pd.DataFrame
             "start_ride_s": points["elapsed_s"].to_numpy()[start_idx],
             "pr_rank": e["pr_rank"].to_numpy(),
             "start_index": start_idx,
-            "end_index": e["end_index"].astype(int).to_numpy(),
+            "end_index": end_idx,
+            "hr_start": [hr_at(points, i) for i in start_idx],
+            "hr_end": [hr_at(points, i) for i in end_idx],
         }
     )
+
+
+def hr_summary(efforts: pd.DataFrame, average: bool) -> pd.DataFrame:
+    """Heart rate at the start and end of efforts, following the chart's mode.
+
+    ``efforts`` comes from :func:`segment_efforts`. With ``average`` one row
+    ("Average") holds the mean start and end HR across the efforts; otherwise
+    there is one row per effort ("Effort 1", ...). Columns: ``name, hr_start,
+    hr_end, hr_rise``. Missing readings are skipped in the mean.
+    """
+    if average:
+        out = pd.DataFrame(
+            {"name": ["Average"], "hr_start": [efforts["hr_start"].mean()], "hr_end": [efforts["hr_end"].mean()]}
+        )
+    else:
+        out = pd.DataFrame(
+            {
+                "name": [f"Effort {n}" for n in efforts["effort"]],
+                "hr_start": efforts["hr_start"].to_numpy(dtype=float),
+                "hr_end": efforts["hr_end"].to_numpy(dtype=float),
+            }
+        )
+    out["hr_rise"] = out["hr_end"] - out["hr_start"]
+    return out
+
+
+def hr_at(points: pd.DataFrame, index: int, window: int = 5) -> float:
+    """Heart rate (bpm) at a point of the ride, NaN if there is none.
+
+    Readings of 0 or below are sensor dropouts and count as missing; then the
+    nearest valid reading within ``window`` points (about seconds) is used.
+    """
+    if "hr" not in points:
+        return np.nan
+    hr = points["hr"].to_numpy(dtype=float)
+    index = int(index)
+    for offset in range(window + 1):
+        for i in (index - offset, index + offset):
+            if 0 <= i < len(hr) and hr[i] > 0:
+                return float(hr[i])
+    return np.nan
 
 
 def resample_effort(seg: pd.DataFrame, length_m: float, step_m: float = 10) -> pd.Series:

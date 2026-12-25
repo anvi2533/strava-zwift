@@ -25,7 +25,30 @@ from strava_zwift.strava_api import PROJECT_DIR
 
 MAPS_DIR = PROJECT_DIR / "maps"
 ROUTE_COLOR = "#e8340c"
+SEGMENT_COLOR = "#ffd400"
+SELECTED_COLOR = "#7b2cbf"
 Image.MAX_IMAGE_PIXELS = None  # world maps are large, and they are our own files
+
+
+@dataclass
+class Highlight:
+    """A stretch of the route to mark, e.g. a segment effort."""
+
+    name: str
+    lat: np.ndarray
+    lon: np.ndarray
+    selected: bool = False
+
+
+def _highlight_style(h: Highlight) -> dict:
+    if h.selected:
+        return dict(color=SELECTED_COLOR, width=11)
+    return dict(color=SEGMENT_COLOR, width=8)
+
+
+def _ordered(highlights) -> list[Highlight]:
+    """Unselected first, so the selected segment is drawn on top."""
+    return sorted(highlights, key=lambda h: h.selected)
 
 
 @dataclass(frozen=True)
@@ -131,18 +154,33 @@ def _cropped_image(path: Path, box: tuple[int, int, int, int], max_side: int) ->
     return crop
 
 
-def world_figure(points: pd.DataFrame, wm: WorldMap, max_side: int = 2000) -> go.Figure:
-    """The route drawn over the part of the world image it covers."""
+def world_figure(
+    points: pd.DataFrame, wm: WorldMap, highlights=(), max_side: int = 2600
+) -> go.Figure:
+    """The route, with highlights under it, over the part of the world image it covers.
+
+    The view is the route plus a margin. The image covers a wider area, so the map
+    still fills the chart when its shape differs from the view's.
+    """
     x, y = wm.to_pixels(points["lat"], points["lon"])
-    box = crop_box(x, y, wm.width, wm.height)
-    left, top, right, bottom = box
+    left, top, right, bottom = crop_box(x, y, wm.width, wm.height)
+    image_box = crop_box(x, y, wm.width, wm.height, margin=0.8)
+    il, it, ir, ib = image_box
     fig = go.Figure()
     fig.add_layout_image(
-        source=_cropped_image(wm.image_path, box, max_side),
-        xref="x", yref="y", x=left, y=top,
-        sizex=right - left, sizey=bottom - top,
+        source=_cropped_image(wm.image_path, image_box, max_side),
+        xref="x", yref="y", x=il, y=it,
+        sizex=ir - il, sizey=ib - it,
         sizing="stretch", layer="below",
     )  # fmt: skip
+    for h in _ordered(highlights):
+        hx, hy = wm.to_pixels(h.lat, h.lon)
+        fig.add_trace(
+            go.Scatter(
+                x=hx, y=hy, mode="lines", line=_highlight_style(h), opacity=0.85,
+                name=h.name, hovertemplate=f"{h.name}<extra></extra>",
+            )  # fmt: skip
+        )
     fig.add_trace(
         go.Scatter(
             x=x, y=y, mode="lines", line=dict(color=ROUTE_COLOR, width=3),
@@ -158,13 +196,21 @@ def world_figure(points: pd.DataFrame, wm: WorldMap, max_side: int = 2000) -> go
     return fig
 
 
-def osm_figure(points: pd.DataFrame) -> go.Figure:
-    """The route on OpenStreetMap tiles."""
+def osm_figure(points: pd.DataFrame, highlights=()) -> go.Figure:
+    """The route, with highlights under it, on OpenStreetMap tiles."""
     p = points.dropna(subset=["lat", "lon"])
     lat0, lat1, lon0, lon1 = p["lat"].min(), p["lat"].max(), p["lon"].min(), p["lon"].max()
     span = max(lat1 - lat0, (lon1 - lon0) * np.cos(np.radians((lat0 + lat1) / 2)), 1e-4)
     zoom = float(np.clip(np.log2(360 / span) - 1.2, 1, 17))
-    fig = go.Figure(
+    fig = go.Figure()
+    for h in _ordered(highlights):
+        fig.add_trace(
+            go.Scattermap(
+                lat=h.lat, lon=h.lon, mode="lines", line=_highlight_style(h), opacity=0.85,
+                name=h.name, hovertemplate=f"{h.name}<extra></extra>",
+            )  # fmt: skip
+        )
+    fig.add_trace(
         go.Scattermap(
             lat=p["lat"], lon=p["lon"], mode="lines",
             line=dict(color=ROUTE_COLOR, width=3), name="Route", hoverinfo="skip",
@@ -177,9 +223,11 @@ def osm_figure(points: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def ride_figure(points: pd.DataFrame, sport_type: str, worlds: list[WorldMap]) -> tuple[go.Figure, str]:
-    """The route on the right background, and that background's name."""
+def ride_figure(
+    points: pd.DataFrame, sport_type: str, worlds: list[WorldMap], highlights=()
+) -> tuple[go.Figure, str]:
+    """The route (and highlights) on the right background, and that background's name."""
     wm = choose_background(points, sport_type, worlds)
     if wm is None:
-        return osm_figure(points), "OpenStreetMap"
-    return world_figure(points, wm), wm.world.title()
+        return osm_figure(points, highlights), "OpenStreetMap"
+    return world_figure(points, wm, highlights), wm.world.title()

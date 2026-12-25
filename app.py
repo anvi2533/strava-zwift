@@ -95,13 +95,12 @@ def pick_segment(ride: Ride) -> int | None:
     labels = segment_labels(ride)
     if not labels:
         return None
-    choice = st.selectbox(f"Segment ({len(labels)} on this ride)", list(labels), key=f"segment_{ride.id}",
-                          help="Or click a row in the overview above.")  # fmt: skip
+    choice = st.selectbox(f"Segment ({len(labels)} on this ride)", list(labels), key=f"segment_{ride.id}")
     return labels[choice]
 
 
 def show_overview(ride: Ride) -> pd.DataFrame:
-    """Every segment against its default reference; clicking a row selects the segment."""
+    """Every segment against its default reference, as a read-only table."""
     if ride.efforts.empty:
         st.info("No Strava segments on this ride.")
         return ride_overview(ride.efforts, {})
@@ -125,24 +124,15 @@ def show_overview(ride: Ride) -> pd.DataFrame:
     st.markdown("#### Segments on this ride")
     st.caption(
         "My time is the average when you rode a segment more than once. "
-        "Gap: seconds behind the reference (negative: ahead). Click a column header to sort, a row to open it."
+        "Gap: seconds behind the reference (negative: ahead). Click a column header to sort."
     )
-    event = st.dataframe(
-        table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
-        key=f"overview_{ride.id}", height=35 * (len(table) + 1) + 3,
+    st.dataframe(
+        table, hide_index=True, width="stretch", height=35 * (len(table) + 1) + 3,
         column_config={
             "Gap (s)": st.column_config.NumberColumn(format="%+.1f"),
             "Gap (%)": st.column_config.NumberColumn(format="%+.1f%%"),
         },
     )  # fmt: skip
-    rows = event.selection.rows if event else []
-    picked = int(ov["segment_id"].iloc[rows[0]]) if rows else None
-    last_key = f"overview_last_{ride.id}"
-    if picked is not None and picked != st.session_state.get(last_key):
-        # A new row was clicked: select that segment in the picker below.
-        label = next(lbl for lbl, sid in segment_labels(ride).items() if sid == picked)
-        st.session_state[f"segment_{ride.id}"] = label
-    st.session_state[last_key] = picked
     return ov
 
 

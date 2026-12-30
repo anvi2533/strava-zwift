@@ -9,7 +9,26 @@ import pandas as pd
 import streamlit as st
 
 from strava_zwift.maps import Highlight, choose_background, gap_color, ride_figure, world_maps
-from strava_zwift.charts import effort_time_figure, gap_figure
+from strava_zwift.charts import (
+    across_rides_figure,
+    effort_time_figure,
+    gap_figure,
+    part_focus_figure,
+    parts_profile_figure,
+    ride_labels,
+)
+from strava_zwift.power import (
+    FOCUS_METRICS,
+    average_focus,
+    elevation_profile,
+    focus_margin,
+    part_focus,
+    per_kg,
+    ride_fade,
+    ride_means,
+    rides_power_table,
+    terrain_parts,
+)
 from strava_zwift.segments import (
     average_by_ride,
     average_curve,
@@ -39,6 +58,8 @@ from strava_zwift.strava_api import (
 )
 
 OTHER = "Other ride…"
+EFFORTS = "Efforts"
+RIDES = "Ride"
 
 st.set_page_config(page_title="Strava Zwift", layout="wide")
 
@@ -84,6 +105,13 @@ def pick_ride() -> int | None:
     activity_id = st.sidebar.number_input("Strava activity ID", min_value=0, step=1, value=0, format="%d")
     st.sidebar.caption("Downloading a new ride costs 2 API calls.")
     return int(activity_id) or None
+
+
+def pick_weight() -> None:
+    st.sidebar.number_input(
+        "Rider weight (kg)", min_value=30.0, max_value=200.0, value=75.0, step=0.5, key="weight_kg",
+        help="Used for W/kg. Strava doesn't include weight in the ride data.",
+    )
 
 
 def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
@@ -186,9 +214,10 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
     average = False
     if len(efforts) > 1:
         view = st.segmented_control(
-            "Show", ["All efforts", "Average"], default="All efforts", key=f"view_{ride.id}_{segment_id}"
+            "Show", [EFFORTS, RIDES], default=EFFORTS, key=f"view_{ride.id}_{segment_id}",
+            help="Efforts: each effort on its own. Rides: each ride's efforts averaged into one.",
         )
-        if view == "Average":
+        if view == RIDES:
             average = True
             avg = average_curve(curves)
             st.caption(f"Average of {len(efforts)} efforts, lined up every 10 m: {format_duration(avg.iloc[-1])}")
@@ -196,13 +225,15 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
     previous, previous_hr = None, None
     if st.checkbox("Show my 3 previous rides", key="show_previous",
                    help="Your 3 most recent downloaded rides on this segment before this one, as dashed lines: "
-                        "each ride's average in Average mode, otherwise its best effort."):  # fmt: skip
+                        "each ride's average in Rides mode, otherwise its best effort."):  # fmt: skip
         previous, previous_hr = previous_curves(ride, segment_id, average)
         if previous is None:
             st.caption("No earlier downloaded rides on this segment.")
     st.plotly_chart(effort_time_figure(curves, previous), width="stretch")
     show_hr(hr_summary(efforts, average), previous_hr)
     show_comparison(ride, segment_id, curves, average, previous)
+    parts = show_across_rides(ride, segment_id, average)
+    show_part_focus(ride, segment_id, parts, average)
 
 
 def format_bpm(bpm: float) -> str:
@@ -224,7 +255,7 @@ def show_hr(current: pd.DataFrame, previous: pd.DataFrame | None) -> None:
         ),
         hide_index=True, width="stretch",
     )  # fmt: skip
-    st.caption("Heart rate when the effort starts and finishes. In Average mode, the mean over the efforts.")
+    st.caption("Heart rate when the effort starts and finishes. In Rides mode, the mean over the efforts.")
 
 
 def previous_curves(ride: Ride, segment_id: int, average: bool) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
@@ -363,6 +394,127 @@ def show_comparison(
         st.caption(f"Shaded: where {who} most time. " + " · ".join(lines))
 
 
+TERRAIN = "Terrain (up to 4 parts)"
+NO_SPLIT = "No split"
+
+
+def show_across_rides(ride: Ride, segment_id: int, average: bool = False) -> dict[str, tuple[float, float]]:
+    """Power and pacing on this segment in every downloaded ride, one point per ride.
+
+    Follows the Efforts / Rides toggle: one line per effort number, or each ride's efforts averaged.
+    The "Split into" filter adds power panels per terrain part, or none with "No split".
+    Returns the parts (empty with "No split").
+    """
+    st.markdown("#### Across rides")
+    cols = st.columns([3, 2])
+    split = cols[0].segmented_control(
+        "Split into", [TERRAIN, NO_SPLIT], default=TERRAIN, key="part_split",
+        help="Terrain: the segment cut where its grade changes most, into at most 4 parts of even grade "
+             "(flat, uphill, steep or downhill), with a power panel per part. No split: the whole segment only.",
+    ) or TERRAIN  # fmt: skip
+    unit = cols[1].segmented_control("Power in", ["W", "W/kg"], default="W", key="power_unit") or "W"
+
+    ids = sorted(set(cached_segment_efforts(segment_id)["activity_id"]) | {ride.id})
+    rides = [ride if i == ride.id else get_ride(i) for i in ids]  # all downloaded already: no API calls
+    e = ride.efforts[ride.efforts["segment_id"] == segment_id].sort_values("start_index").iloc[0]
+    length_m = float(e["segment_distance_km"]) * 1000
+    seg = cut_effort(ride.points, e["start_index"], e["end_index"])
+    if split == TERRAIN:
+        parts = terrain_parts(seg, length_m)
+        about = "Parts, from this ride's profile, cut where the grade changes most. "
+    else:
+        parts, about = {}, ""
+    profile = elevation_profile(seg, length_m)
+    if not profile.empty:
+        st.plotly_chart(parts_profile_figure(profile, parts), width="stretch")
+        st.caption(
+            "This segment's profile from this ride"
+            f"{', with the parts the power charts below use' if parts else ''}. "
+            "Dotted purple: the grade, averaged over 50 m (right axis)."
+        )
+    table = rides_power_table(rides, segment_id, parts)
+    if table["avg_w"].isna().all():
+        st.info("No power data on the rides with this segment.")
+        return parts
+    fades = ride_fade(table)
+    if average:
+        table = ride_means(table)
+
+    weight = st.session_state.get("weight_kg", 75.0)
+    shown = per_kg(table, weight, parts) if unit == "W/kg" else table
+    st.plotly_chart(across_rides_figure(shown, fades, ride.id, unit, parts=list(parts)), width="stretch")
+    lines = "each ride's efforts averaged" if average else "one line per effort number"
+    st.caption(
+        f"One point per ride, {lines}; this ride is shaded. {about}"
+        "Fade compares the last effort with the first: red bars are less power or a slower time. "
+        f"Rest is the time from the end of one effort to the start of the next"
+        f"{', averaged over the ride' if average else ''}. W/kg uses {weight:.1f} kg (set in the sidebar)."
+    )
+    with st.expander("Numbers"):
+        labels = dict(zip(fades["activity_id"], ride_labels(fades["ride_start"])))
+        k = unit == "W/kg"
+        names = {"pre_w": f"30 s before ({unit})", **{p: f"{p} ({unit})" for p in parts}}
+        cfg = {c: st.column_config.NumberColumn(format="%.2f" if k else "%.0f") for c in names.values()}
+        st.dataframe(
+            pd.DataFrame(
+                {
+                    "Ride": shown["activity_id"].map(labels),
+                    **({"Efforts": shown["efforts"]} if average else {"Effort": shown["effort"]}),
+                    "Time": shown["duration_s"].map(format_duration),
+                    "Avg (W)": table["avg_w"].round(0), "Avg (W/kg)": table["avg_w"] / weight,
+                    "Entry (km/h)": shown["entry_kmh"].round(1), **{n: shown[c] for c, n in names.items()},
+                    ("Mean rest" if average else "Rest before"): shown["rest_s"].map(
+                        lambda v: "–" if pd.isna(v) else format_duration(v)
+                    ),
+                }
+            ),
+            hide_index=True, width="stretch",
+            column_config={**cfg, "Avg (W/kg)": st.column_config.NumberColumn(format="%.2f")},
+        )  # fmt: skip
+    return parts
+
+
+def show_part_focus(ride: Ride, segment_id: int, parts: dict[str, tuple[float, float]], average: bool) -> None:
+    """Speed, power, cadence and heart rate before, during and after the chosen parts of this ride's efforts.
+
+    Follows the Efforts / Rides toggle and the W / W/kg choice above.
+    """
+    st.markdown("#### Focus on parts")
+    e = ride.efforts[ride.efforts["segment_id"] == segment_id].sort_values("start_index")
+    length_m = float(e["segment_distance_km"].iloc[0]) * 1000
+    if not parts:  # No split: the segment as a whole
+        parts = {"Whole segment": (0.0, length_m)}
+    chosen = st.multiselect(
+        "Parts", list(parts), default=list(parts)[:1], key=f"focus_{ride.id}_{segment_id}_{len(parts)}",
+        help="Each part gets a chart of this ride's speed, power, cadence and heart rate from before the part "
+             "to after it. Before and after are half the part's length either side (at least 100 m), "
+             "so they may reach outside the segment.",
+    )  # fmt: skip
+    if not chosen:
+        st.info("Choose one or more parts to focus on.")
+        return
+    unit = st.session_state.get("power_unit") or "W"
+    weight = st.session_state.get("weight_kg", 75.0)
+    labels = {**FOCUS_METRICS, "power": f"Power ({unit})"}
+    for name in chosen:
+        a, b = parts[name]
+        curves, means = part_focus(ride.points, e, length_m, a, b)
+        if average:
+            curves, means = average_focus(curves, means)
+        if unit == "W/kg":
+            curves["power"] = curves["power"] / weight
+            means = means.copy()
+            means.loc[:, "power"] = means["power"].to_numpy() / weight
+        margin = focus_margin(a, b)
+        st.markdown(f"**{name}**")
+        st.plotly_chart(part_focus_figure(curves, means, a, b, labels), width="stretch", key=f"focus_fig_{name}")
+        st.caption(
+            f"Shaded: the part, {a:.0f}–{b:.0f} m. Before and after: {margin:.0f} m either side. "
+            "Power and cadence are smoothed over 5 s on the left; the dots on the right are means of every second in each "
+            f"stretch{', averaged over the efforts' if average else ''}."
+        )
+
+
 def show_ride(ride: Ride) -> None:
     p = ride.points
     st.subheader(ride.name)
@@ -388,6 +540,7 @@ def show_ride(ride: Ride) -> None:
 
 
 activity_id = pick_ride()
+pick_weight()
 if activity_id:
     try:
         show_ride(get_ride(activity_id))

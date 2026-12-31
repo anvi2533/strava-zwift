@@ -44,7 +44,7 @@ Out of scope for now: a database, deployment, multi-user support.
   - **Chart:** one chart per section in segment order, or one for the whole segment with "No split". The x-axis is the distance from the segment start (m), from 300 m before the section or segment to 300 m after it. The window may reach outside the segment and stops where the ride's data stops. Each effort's distance is counted from its own start line, and the section or segment is shaded. Above each chart, one line names the section and gives the mean of this ride (or its average) against the baseline, with the difference. For Time gap, it gives the gap at the end of the section.
   - **Lines:** this ride in blue (shades of blue per effort under "Effort"), the baseline dashed in dark grey, and recent rides as thin light-grey lines. A legend above the charts names them.
   - **Baseline (sidebar):** "PR" (the default) or "90-day PR". "Best" is always judged on the whole segment, even when a section is shown.
-    - Under "Effort", PR is my all-time PR effort (as under "Reference"). The 90-day PR is my best effort in the 90 days before the viewed ride, found with Strava's segment efforts endpoint filtered by date (1 call). The response is cached in `data/strava/`, keyed by segment and date window. If that effort's ride isn't downloaded, fetch it once (2 calls).
+    - Under "Effort", PR is my all-time PR effort (as under "Reference"). The 90-day PR is my best effort in the 90 days before the viewed ride, found with Strava's segment efforts endpoint filtered by date (1 call). The response is cached in `data/strava_segments/` (next to the PR lookup), keyed by segment and date window. If that effort's ride isn't downloaded, fetch it once (2 calls).
     - Under "Average", the baseline is the downloaded ride with the best average time on the segment: of all time for "PR", or within the 90 days before the viewed ride for "90-day PR". No API calls (averages need every effort's stream).
     - If no baseline is found, the charts show no baseline and a caption says why.
   - **Recent rides (sidebar):** a slider k from 0 to 10, default 0. It adds the k most recent downloaded rides on the segment before the viewed ride. Under "Effort" each of those rides adds one line per effort (3 efforts × k = 2 → 6 lines). Under "Average" each adds one line. This replaces the "Show my 3 previous rides" checkbox.
@@ -54,6 +54,8 @@ Out of scope for now: a database, deployment, multi-user support.
 ## Architecture sketch
 - `strava_api.py` (exists): auth, API client, cache, ride and effort frames. Extend with: recent-rides listing with an hourly cache; segment PR lookup.
 - `segments.py`: cut a segment's points out of a ride (using the effort start and end indices); resample by distance; average efforts; compute the time gap against a reference.
+- `analysis.py` (M7): each metric from 300 m before to 300 m after a section, ride averages, time gap, best average ride.
+- `terrain.py`: the elevation profile and the terrain split (was `power.py` in M6).
 - `maps.py`: choose the background (Watopia image or OpenStreetMap); convert lat/lon to image coordinates from the calibration; draw routes and segment highlights.
 - `app.py`: the Streamlit UI only. All logic lives in the modules above so it can be tested without Streamlit.
 - `tests/`: pytest tests using fixtures built from cached JSON. No network access.

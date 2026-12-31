@@ -113,8 +113,10 @@ def test_analysis_figure_draws_recent_then_baseline_then_this_ride():
     baseline = lines_frame("PR effort")["PR effort"]
     recent = lines_frame("Dec 27 effort 1", "Dec 27 effort 2")
     fig = analysis_figure(current, baseline, recent, 0, 1000, "Speed (km/h)")
-    assert [tr.name for tr in fig.data] == ["Dec 27 effort 1", "Dec 27 effort 2", "PR effort",
+    assert [tr.name for tr in fig.data] == ["Recent rides (2 lines)", "Recent rides (2 lines)", "PR effort",
                                             "This ride effort 1", "This ride effort 2"]  # fmt: skip
+    assert [tr.showlegend for tr in fig.data[:2]] == [True, False]  # one legend entry for the recent rides
+    assert "Dec 27 effort 2" in fig.data[1].hovertemplate
     assert fig.data[2].line.dash == "dash"
     assert tuple(fig.layout.xaxis.range) == (-300, 1300)
     shade = fig.layout.shapes[0]

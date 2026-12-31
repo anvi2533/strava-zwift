@@ -35,10 +35,13 @@ def analysis_figure(
     unit = y_title[y_title.rfind("(") + 1 : -1] if y_title.endswith(")") else ""
     hover = "%{x:.0f} m: %{y:.1f} " + unit + "<extra>%{fullData.name}</extra>"
     if recent is not None:
+        # One legend entry for all of them; each line keeps its own name in the hover label.
+        n = len(recent.columns)
         for i, col in enumerate(recent.columns):
             fig.add_trace(go.Scatter(
-                x=recent.index, y=recent[col], mode="lines", name=col, line=dict(color=RECENT_COLOR, width=1.2),
-                legendgroup="recent", legendgrouptitle_text="Recent rides" if i == 0 else None, hovertemplate=hover,
+                x=recent.index, y=recent[col], mode="lines", name=f"Recent rides ({n} line{'s' if n > 1 else ''})",
+                line=dict(color=RECENT_COLOR, width=1.2), legendgroup="recent", showlegend=i == 0,
+                hovertemplate="%{x:.0f} m: %{y:.1f} " + unit + f"<extra>{col}</extra>",
             ))  # fmt: skip
     if baseline is not None and not gap:
         fig.add_trace(go.Scatter(

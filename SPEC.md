@@ -48,7 +48,8 @@ Out of scope for now: a database, deployment, multi-user support.
     - Under "Average", the baseline is the downloaded ride with the best average time on the segment: of all time for "PR", or within the 90 days before the viewed ride for "90-day PR". No API calls (averages need every effort's stream).
     - If no baseline is found, the charts show no baseline and a caption says why.
   - **Recent rides (sidebar):** a slider k from 0 to 10, default 0. It adds the k most recent downloaded rides on the segment before the viewed ride. Under "Effort" each of those rides adds one line per effort (3 efforts × k = 2 → 6 lines). Under "Average" each adds one line. This replaces the "Show my 3 previous rides" checkbox.
-  - **Segment default:** the first segment in "Segments on this ride" is ticked when a ride opens. Unticking it shows the map coloured by gap, as in M5.
+  - **Segment default:** the first segment in "Segments on this ride" is ticked (shown checked in the table) when a ride opens. Unticking it leaves no segment selected.
+  - **Map segments:** every segment is a thin orange line over the white route, with a filled dot at its start and a ring at its end. The selected segment gets a soft orange band, drawn under the other segments so a long one doesn't hide them. The gap to the reference is in the hover text; the green-to-red gap colours of M5 are dropped.
   - **Removed:** the reference selector and its worst-stretch shading, the W / W/kg toggle and the rider weight in the sidebar, the across-rides small multiples and numbers table, the part focus charts, and the HR table. Library code and tests used only by them are removed too.
 
 ## Architecture sketch

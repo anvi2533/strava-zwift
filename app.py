@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import urllib.error
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
 from strava_zwift.analysis import METRICS, best_average_ride, ride_lines, section_summary, time_gap
 from strava_zwift.charts import analysis_figure, parts_profile_figure
-from strava_zwift.maps import Highlight, choose_background, gap_color, ride_figure, world_maps
+from strava_zwift.maps import Highlight, choose_background, ride_figure, world_maps
 from strava_zwift.segments import (
     choose_reference,
     cut_effort,
@@ -136,23 +135,19 @@ def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
     event = st.dataframe(
         table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
         key=f"overview_{ride.id}", height=35 * (len(table) + 1) + 3,
+        selection_default={"selection": {"rows": [0]}},  # the first segment is ticked when the ride opens
         column_config={
             "Gap (s)": st.column_config.NumberColumn(format="%+.1f"),
             "Gap (%)": st.column_config.NumberColumn(format="%+.1f%%"),
         },
     )  # fmt: skip
     rows = event.selection.rows if event else []
-    touched = f"overview_touched_{ride.id}"
-    if rows:
-        st.session_state[touched] = True
-    elif not st.session_state.get(touched):
-        return ov, int(ov["segment_id"].iloc[0])  # the first segment until a row is ticked
     # Row positions refer to the original order, so sorting in the table doesn't change them.
     return ov, (int(ov["segment_id"].iloc[rows[0]]) if rows else None)
 
 
 def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFrame) -> list[Highlight]:
-    """Every segment effort to mark on the map, coloured by the segment's gap to its reference.
+    """Every segment effort to mark on the map, with its gap to the reference in the hover text.
 
     Segments covering most of the ride (e.g. a whole Zwift route) are marked
     only when selected; otherwise they would hide the shorter segments.
@@ -178,7 +173,6 @@ def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFra
                 lat=lat[int(row.start_index) : int(row.end_index) + 1],
                 lon=lon[int(row.start_index) : int(row.end_index) + 1],
                 selected=row.segment_id == selected_id,
-                color=gap_color(g["gap_pct"] if has_gap else np.nan),
                 hover=hover,
             )
         )
@@ -392,8 +386,8 @@ def show_ride(ride: Ride) -> None:
     overview, segment_id = show_overview(ride)
     fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
     st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
-    st.caption("Segments are coloured by their gap to the reference: green ahead, yellow level, red behind "
-               "(full red at 20% slower). The selected segment has a dark outline.")
+    st.caption("Segments are orange: a dot marks the start and a ring the end. The selected segment has a soft "
+               "orange band around it. Hover a segment for its gap to the reference.")
     if segment_id is not None:
         show_segment(ride, segment_id)
     elif not overview.empty:

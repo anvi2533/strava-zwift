@@ -70,30 +70,6 @@ def segment_efforts(efforts: pd.DataFrame, segment_id: int, points: pd.DataFrame
     )
 
 
-def hr_summary(efforts: pd.DataFrame, average: bool) -> pd.DataFrame:
-    """Heart rate at the start and end of efforts, following the chart's mode.
-
-    ``efforts`` comes from :func:`segment_efforts`. With ``average`` one row
-    ("Average") holds the mean start and end HR across the efforts; otherwise
-    there is one row per effort ("Effort 1", ...). Columns: ``name, hr_start,
-    hr_end, hr_rise``. Missing readings are skipped in the mean.
-    """
-    if average:
-        out = pd.DataFrame(
-            {"name": ["Average"], "hr_start": [efforts["hr_start"].mean()], "hr_end": [efforts["hr_end"].mean()]}
-        )
-    else:
-        out = pd.DataFrame(
-            {
-                "name": [f"Effort {n}" for n in efforts["effort"]],
-                "hr_start": efforts["hr_start"].to_numpy(dtype=float),
-                "hr_end": efforts["hr_end"].to_numpy(dtype=float),
-            }
-        )
-    out["hr_rise"] = out["hr_end"] - out["hr_start"]
-    return out
-
-
 def hr_at(points: pd.DataFrame, index: int, window: int = 5) -> float:
     """Heart rate (bpm) at a point of the ride, NaN if there is none.
 
@@ -111,103 +87,12 @@ def hr_at(points: pd.DataFrame, index: int, window: int = 5) -> float:
     return np.nan
 
 
-def resample_effort(seg: pd.DataFrame, length_m: float, step_m: float = 10) -> pd.Series:
-    """Elapsed time at every ``step_m`` metres along a segment, from :func:`cut_effort`.
-
-    The effort's recorded distance is stretched to ``length_m`` (the segment's
-    official length), so efforts recorded a few metres shorter or longer still
-    start and finish at the same points. Time between samples is interpolated.
-    Returns a Series of seconds indexed by ``distance_m`` (0, 10, ..., length_m).
-    """
-    d = np.maximum.accumulate(seg["seg_distance_m"].to_numpy(dtype=float))
-    t = seg["seg_elapsed_s"].to_numpy(dtype=float)
-    d, first = np.unique(d, return_index=True)  # when stopped, keep the first time at each distance
-    t = t[first]
-    if len(d) < 2 or d[-1] <= 0:
-        raise ValueError("Effort has no distance to resample.")
-    d = d * (length_m / d[-1])
-    grid = np.append(np.arange(0, length_m, step_m), length_m)
-    return pd.Series(np.interp(grid, d, t), index=pd.Index(grid, name="distance_m"), name="elapsed_s")
-
-
-def effort_curves(
-    efforts: pd.DataFrame, segment_id: int, points: pd.DataFrame, step_m: float = 10
-) -> pd.DataFrame:
-    """Every effort on one segment, resampled by distance.
-
-    One column per effort (``Effort 1``, ``Effort 2``, ... in ride order), elapsed
-    seconds indexed by distance along the segment.
-    """
-    e = efforts[efforts["segment_id"] == segment_id].sort_values("start_index")
-    if e.empty:
-        raise KeyError(f"No efforts on segment {segment_id}.")
-    length_m = float(e["segment_distance_km"].iloc[0]) * 1000
-    curves = {
-        f"Effort {i}": resample_effort(cut_effort(points, row.start_index, row.end_index), length_m, step_m)
-        for i, row in enumerate(e.itertuples(), start=1)
-    }
-    return pd.DataFrame(curves)
-
-
-def average_curve(curves: pd.DataFrame) -> pd.Series:
-    """The mean elapsed time at each distance across efforts."""
-    return curves.mean(axis=1).rename("Average")
-
-
 def find_effort(efforts: pd.DataFrame, segment_id: int, duration_s: float):
     """The effort on ``segment_id`` whose time is closest to ``duration_s`` (a row tuple)."""
     e = efforts[efforts["segment_id"] == segment_id]
     if e.empty:
         raise KeyError(f"No efforts on segment {segment_id}.")
     return next(e.iloc[[(e["duration_s"] - duration_s).abs().argmin()]].itertuples())
-
-
-def time_gap(curves: pd.DataFrame | pd.Series, reference: pd.Series) -> pd.DataFrame:
-    """Seconds behind the reference at each distance (negative: ahead).
-
-    ``curves`` and ``reference`` come from :func:`resample_effort` on the same
-    segment, so they share the distance index.
-    """
-    if isinstance(curves, pd.Series):
-        curves = curves.to_frame()
-    if not curves.index.equals(reference.index):
-        raise ValueError("Curves and reference are on different distance grids.")
-    return curves.sub(reference, axis=0)
-
-
-def worst_stretches(gap: pd.Series, n: int = 3, window_m: float | None = None) -> pd.DataFrame:
-    """The ``n`` stretches where the most time is lost against the reference.
-
-    The segment is cut into equal windows (by default 1/20 of its length,
-    rounded up to 10 m, at least 20 m). The ``2 * n`` windows where most time
-    is lost are taken, neighbouring ones are joined into one stretch (so one
-    long bad stretch isn't reported as several), and the ``n`` stretches with
-    the most time lost are returned, worst first. Only windows where time is
-    lost count. Columns: ``start_m, end_m, lost_s``.
-    """
-    length = float(gap.index[-1])
-    if window_m is None:
-        window_m = max(20.0, np.ceil(length / 20 / 10) * 10)
-    edges = np.append(np.arange(0, length, window_m), length)
-    edges = edges[np.append(np.diff(edges) > window_m / 4, True)]  # fold a tiny last window into the one before
-    at_edges = np.interp(edges, gap.index.to_numpy(dtype=float), gap.to_numpy(dtype=float))
-    lost = np.diff(at_edges)
-
-    worst = sorted(np.flatnonzero(lost > 0), key=lambda i: -lost[i])[: 2 * n]
-    joined: list[list[int]] = []  # [first window, last window]
-    for w in sorted(worst):
-        if joined and w == joined[-1][1] + 1:
-            joined[-1][1] = w
-        else:
-            joined.append([w, w])
-    out = pd.DataFrame(
-        {
-            "start_m": [edges[a] for a, _ in joined],
-            "end_m": [edges[b + 1] for _, b in joined],
-            "lost_s": [lost[a : b + 1].sum() for a, b in joined],
-        }
-    )
-    return out.sort_values("lost_s", ascending=False, ignore_index=True).head(n)
 
 
 def choose_reference(pr, cached: pd.DataFrame) -> dict | None:

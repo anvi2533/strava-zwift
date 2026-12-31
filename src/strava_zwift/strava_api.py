@@ -503,6 +503,52 @@ def segment_pr(
     )
 
 
+def best_effort_between(
+    segment_id: int,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    exclude_activity: int | None = None,
+    client: StravaClient | None = None,
+    cache_dir: Path = SEGMENTS_DIR,
+) -> SegmentPR | None:
+    """Your fastest effort on a segment from ``start`` to ``end`` (local times), e.g. the 90 days before a ride.
+
+    Uses Strava's segment efforts list, filtered by date (subscription only;
+    1 request per 200 efforts). The window lies in the past, so its answer
+    can't change: it is cached in ``cache_dir/<segment_id>_<start>_<end>.json``
+    and never fetched again. Efforts on ``exclude_activity`` are skipped. None
+    if there are none.
+    """
+    fmt = "%Y-%m-%dT%H%M%S"
+    cache = Path(cache_dir) / f"{segment_id}_{start:{fmt}}_{end:{fmt}}.json"
+    if cache.exists():
+        efforts = json.loads(cache.read_text(encoding="utf-8"))
+    else:
+        client = client or StravaClient()
+        efforts, page = [], 1
+        while True:
+            batch = client.get(
+                "/segment_efforts", segment_id=segment_id, per_page=200, page=page,
+                start_date_local=f"{start:%Y-%m-%dT%H:%M:%S}", end_date_local=f"{end:%Y-%m-%dT%H:%M:%S}",
+            )  # fmt: skip
+            efforts += batch
+            if len(batch) < 200:
+                break
+            page += 1
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(efforts), encoding="utf-8")
+    efforts = [e for e in efforts if (e.get("activity") or {}).get("id") != exclude_activity]
+    if not efforts:
+        return None
+    best = min(efforts, key=lambda e: e["elapsed_time"])
+    return SegmentPR(
+        segment_id=int(segment_id),
+        duration_s=float(best["elapsed_time"]),
+        date=pd.Timestamp(best["start_date"]) if best.get("start_date") else None,
+        activity_id=int(best["activity"]["id"]),
+    )
+
+
 def cached_segment_efforts(segment_id: int, cache_dir: Path = CACHE_DIR) -> pd.DataFrame:
     """Every effort on one segment in the downloaded rides, fastest first (no API calls).
 

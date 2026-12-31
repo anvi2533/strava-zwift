@@ -8,37 +8,38 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from strava_zwift.analysis import METRICS, best_average_ride, ride_lines, section_summary, time_gap
+from strava_zwift.charts import analysis_figure, parts_profile_figure
 from strava_zwift.maps import Highlight, choose_background, gap_color, ride_figure, world_maps
-from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
-    average_by_ride,
-    average_curve,
     choose_reference,
     cut_effort,
-    effort_curves,
     find_effort,
     format_duration,
     format_gap,
-    hr_summary,
     previous_rides,
-    resample_effort,
     ride_overview,
     segment_efforts,
     segments_table,
-    time_gap,
-    worst_stretches,
 )
 from strava_zwift.strava_api import (
     Ride,
     StravaError,
+    best_effort_between,
     cached_rides,
     cached_segment_efforts,
     load_ride,
     recent_rides,
     segment_pr,
 )
+from strava_zwift.terrain import elevation_profile, terrain_parts
 
 OTHER = "Other ride…"
+NO_SPLIT, SECTIONS = "No split", "Sections"
+EFFORT, AVERAGE = "Effort", "Average"
+PR, PR90 = "PR", "90-day PR"
+SHORT = {"speed_kmh": "Speed", "power": "Power", "hr": "HR", "cad": "Cadence", "gap_s": "Time gap"}
+UNITS = {"speed_kmh": ("km/h", 1), "power": ("W", 0), "hr": ("bpm", 0), "cad": ("rpm", 0)}
 
 st.set_page_config(page_title="Strava Zwift", layout="wide")
 
@@ -86,6 +87,21 @@ def pick_ride() -> int | None:
     return int(activity_id) or None
 
 
+def pick_comparison() -> None:
+    """Sidebar: the baseline and how many recent rides to compare with."""
+    st.sidebar.header("Compare with")
+    st.sidebar.segmented_control(
+        "Baseline", [PR, PR90], default=PR, key="baseline",
+        help="Effort: your PR effort, or your best effort in the 90 days before this ride (1 API call, once). "
+             "Average: the downloaded ride with the best average, of all time or in those 90 days.",
+    )  # fmt: skip
+    st.sidebar.slider(
+        "Recent rides", 0, 10, 0, key="recent_k",
+        help="Add your most recent downloaded rides on the segment before this one: "
+             "every effort under Effort, each ride's average under Average.",
+    )  # fmt: skip
+
+
 def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
     """Every segment against its default reference; ticking a row selects that segment.
 
@@ -114,7 +130,7 @@ def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
     st.markdown("#### Segments on this ride")
     st.caption(
         "My time is the average when you rode a segment more than once. "
-        "Gap: seconds behind the reference (negative: ahead). Tick a row to open that segment; "
+        "Gap: seconds behind the reference (negative: ahead). The first segment opens by default; tick a row to open another; "
         "click a column header to sort."
     )
     event = st.dataframe(
@@ -126,6 +142,11 @@ def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
         },
     )  # fmt: skip
     rows = event.selection.rows if event else []
+    touched = f"overview_touched_{ride.id}"
+    if rows:
+        st.session_state[touched] = True
+    elif not st.session_state.get(touched):
+        return ov, int(ov["segment_id"].iloc[0])  # the first segment until a row is ticked
     # Row positions refer to the original order, so sorting in the table doesn't change them.
     return ov, (int(ov["segment_id"].iloc[rows[0]]) if rows else None)
 
@@ -164,7 +185,8 @@ def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFra
     return out
 
 
-def show_efforts(ride: Ride, segment_id: int) -> None:
+def show_segment(ride: Ride, segment_id: int) -> None:
+    """The segment info table, then the segment analysis below it."""
     efforts = segment_efforts(ride.efforts, segment_id, ride.points)
     name = ride.efforts.loc[ride.efforts["segment_id"] == segment_id, "segment"].iloc[0]
     st.markdown(f"**{name}**: {len(efforts)} effort{'s' if len(efforts) > 1 else ''} on this ride")
@@ -181,78 +203,11 @@ def show_efforts(ride: Ride, segment_id: int) -> None:
         }
     )
     st.dataframe(table, hide_index=True, width="stretch")
-
-    curves = effort_curves(ride.efforts, segment_id, ride.points)
-    average = False
-    if len(efforts) > 1:
-        view = st.segmented_control(
-            "Show", ["All efforts", "Average"], default="All efforts", key=f"view_{ride.id}_{segment_id}"
-        )
-        if view == "Average":
-            average = True
-            avg = average_curve(curves)
-            st.caption(f"Average of {len(efforts)} efforts, lined up every 10 m: {format_duration(avg.iloc[-1])}")
-            curves = avg
-    previous, previous_hr = None, None
-    if st.checkbox("Show my 3 previous rides", key="show_previous",
-                   help="Your 3 most recent downloaded rides on this segment before this one, as dashed lines: "
-                        "each ride's average in Average mode, otherwise its best effort."):  # fmt: skip
-        previous, previous_hr = previous_curves(ride, segment_id, average)
-        if previous is None:
-            st.caption("No earlier downloaded rides on this segment.")
-    st.plotly_chart(effort_time_figure(curves, previous), width="stretch")
-    show_hr(hr_summary(efforts, average), previous_hr)
-    show_comparison(ride, segment_id, curves, average, previous)
+    show_analysis(ride, segment_id)
 
 
 def format_bpm(bpm: float) -> str:
     return "–" if pd.isna(bpm) else f"{bpm:.0f}"
-
-
-def show_hr(current: pd.DataFrame, previous: pd.DataFrame | None) -> None:
-    """Heart rate at the start and end, for the same lines as the chart above."""
-    rows = pd.concat([current, previous]) if previous is not None else current
-    st.markdown("##### Heart rate")
-    st.dataframe(
-        pd.DataFrame(
-            {
-                "": rows["name"],
-                "HR start (bpm)": rows["hr_start"].map(format_bpm),
-                "HR end (bpm)": rows["hr_end"].map(format_bpm),
-                "Rise (bpm)": rows["hr_rise"].map(lambda v: "–" if pd.isna(v) else f"{v:+.0f}"),
-            }
-        ),
-        hide_index=True, width="stretch",
-    )  # fmt: skip
-    st.caption("Heart rate when the effort starts and finishes. In Average mode, the mean over the efforts.")
-
-
-def previous_curves(ride: Ride, segment_id: int, average: bool) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
-    """The 3 previous rides on the segment, newest first: each ride's average, or its best effort.
-
-    Returns their curves (one column per ride) and their heart rate at start and end.
-    """
-    prev = previous_rides(cached_segment_efforts(segment_id), before=ride.start_time)
-    if prev.empty:
-        return None, None
-    columns, hr_rows = {}, []
-    for r in prev.itertuples():
-        other = get_ride(r.activity_id)  # downloaded already, so no API call
-        other_efforts = segment_efforts(other.efforts, segment_id, other.points)
-        if average:
-            name = f"{r.start_time:%d %b} average" if r.laps > 1 else f"{r.start_time:%d %b}"
-            columns[name] = average_curve(effort_curves(other.efforts, segment_id, other.points))
-            hr = hr_summary(other_efforts, average=True)
-        else:
-            name = f"{r.start_time:%d %b} best" if r.laps > 1 else f"{r.start_time:%d %b}"
-            e = other.efforts
-            row = next(e[(e["segment_id"] == segment_id) & (e["start_index"] == r.best_start_index)].itertuples())
-            length_m = float(row.segment_distance_km) * 1000
-            columns[name] = resample_effort(cut_effort(other.points, row.start_index, row.end_index), length_m)
-            best = other_efforts[other_efforts["start_index"] == r.best_start_index]
-            hr = hr_summary(best, average=True)  # a single effort: its own start and end
-        hr_rows.append(hr.assign(name=name))
-    return pd.DataFrame(columns), pd.concat(hr_rows, ignore_index=True)
 
 
 def default_reference(segment_id: int, warn: bool = True) -> dict | None:
@@ -266,101 +221,159 @@ def default_reference(segment_id: int, warn: bool = True) -> dict | None:
     return choose_reference(pr, cached_segment_efforts(segment_id))
 
 
-def reference_options(segment_id: int) -> list[dict]:
-    """Reference efforts to compare with: the default (PR) first, then every downloaded effort."""
-    first = default_reference(segment_id)
-    options = [first] if first else []
-    skipped = first is None
-    for e in cached_segment_efforts(segment_id).itertuples():
-        same_as_first = first and int(e.activity_id) == first["activity_id"] and (
-            int(e.start_index) == first["start_index"]
-            if first["start_index"] is not None
-            else e.duration_s == first["duration_s"]
-        )
-        if same_as_first and not skipped:  # already offered as the PR / best effort
-            skipped = True
-            continue
-        options.append(
-            {"label": f"{e.start_time:%Y-%m-%d %H:%M} · lap {e.lap} · {format_duration(e.duration_s)}",
-             "activity_id": int(e.activity_id), "duration_s": e.duration_s, "start_index": int(e.start_index)}
-        )  # fmt: skip
-    return options
+def ninety_days(ride: Ride) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The 90 days before the ride, in local time (for Strava's date filter)."""
+    local = ride.info.get("start_date_local")
+    end = pd.Timestamp(local).tz_localize(None) if local else ride.start_time.tz_convert(None)
+    return end - pd.Timedelta(days=90), end
 
 
-def average_reference_options(segment_id: int, ride_id: int) -> list[dict]:
-    """Each downloaded ride's average on the segment, best average first."""
-    options = []
-    for i, r in enumerate(average_by_ride(cached_segment_efforts(segment_id)).itertuples()):
-        laps = f"average of {r.laps} laps" if r.laps > 1 else "1 lap"
-        label = f"{r.start_time:%Y-%m-%d %H:%M} · {laps} · {format_duration(r.mean_s)}"
-        if i == 0:
-            label = f"Best average · {label}"
-        if int(r.activity_id) == ride_id:
-            label += " (this ride)"
-        options.append({"label": label, "activity_id": int(r.activity_id), "average": True})
-    return options
+def find_baseline(ride: Ride, segment_id: int, average: bool, kind: str) -> tuple[dict | None, str]:
+    """The baseline's ride, efforts and label, or None and the reason.
 
-
-def reference_curve(option: dict, segment_id: int, length_m: float) -> pd.Series:
-    ref_ride = get_ride(option["activity_id"])
-    e = ref_ride.efforts
-    if option.get("average"):
-        # Same segment, so the same official length and distance grid as the ride's own curves.
-        return average_curve(effort_curves(e, segment_id, ref_ride.points))
-    if option["start_index"] is not None:
-        row = next(e[(e["segment_id"] == segment_id) & (e["start_index"] == option["start_index"])].itertuples())
-    else:
-        row = find_effort(e, segment_id, option["duration_s"])
-    return resample_effort(cut_effort(ref_ride.points, row.start_index, row.end_index), length_m)
-
-
-def show_comparison(
-    ride: Ride, segment_id: int, curves: pd.DataFrame | pd.Series, average: bool = False,
-    previous: pd.DataFrame | None = None,
-) -> None:
-    st.markdown("#### Compared with a reference")
+    Under "Effort": the PR effort, or the best effort in the 90 days before the ride.
+    Under "Average": the downloaded ride with the best average, of all time or in those 90 days.
+    """
+    cached = cached_segment_efforts(segment_id)
+    utc_start = ride.start_time
+    window = (utc_start - pd.Timedelta(days=90), utc_start)
     if average:
-        options = average_reference_options(segment_id, ride.id)
-        help_text = "Your best average on this segment by default: a downloaded ride's efforts, averaged the same way."
+        best = best_average_ride(cached, *window) if kind == PR90 else best_average_ride(cached)
+        if best is None:
+            return None, ("No downloaded ride on this segment in the 90 days before this ride."
+                          if kind == PR90 else "No downloaded ride on this segment.")
+        other = get_ride(int(best.activity_id))
+        laps = f"average of {best.laps}" if best.laps > 1 else "1 effort"
+        label = f"{'Best 90-day' if kind == PR90 else 'Best'} ride average · {best.start_time:%Y-%m-%d} · {laps}"
+        return {"ride": other, "efforts": other.efforts[other.efforts["segment_id"] == segment_id], "label": label}, ""
+
+    if kind == PR90:
+        try:
+            pr = best_effort_between(segment_id, *ninety_days(ride), exclude_activity=ride.id)
+        except (StravaError, urllib.error.URLError) as e:
+            st.warning(f"Couldn't get your 90-day PR from Strava; using your downloaded rides. ({e})")
+            pr = None
+        in_window = cached[(cached["start_time"] >= window[0]) & (cached["start_time"] < window[1])]
+        ref = choose_reference(pr, in_window)
+        if ref is None:
+            return None, "No effort on this segment in the 90 days before this ride."
+        title = "90-day PR effort"
     else:
-        options = reference_options(segment_id)
-        help_text = "Your all-time PR by default. Downloading the PR's ride costs 2 API calls, once."
-    if not options:
-        st.info("No PR or other effort to compare with on this segment.")
-        return
-    labels = [o["label"] for o in options]
-    choice = st.selectbox("Reference average" if average else "Reference", labels, help=help_text,
-                          key=f"ref_{'avg_' if average else ''}{ride.id}_{segment_id}")  # fmt: skip
-    option = options[labels.index(choice)]
-    length_m = float(ride.efforts.loc[ride.efforts["segment_id"] == segment_id, "segment_distance_km"].iloc[0]) * 1000
+        ref = default_reference(segment_id)
+        if ref is None:
+            return None, "No PR or downloaded effort on this segment."
+        title = "PR effort" if ref["kind"] == "pr" else "Best downloaded effort"
     try:
-        ref = reference_curve(option, segment_id, length_m)
-    except (StravaError, urllib.error.URLError, StopIteration, KeyError) as e:
-        st.error(f"Couldn't load the reference effort: {e}")
+        other = get_ride(ref["activity_id"])  # 2 API calls if not downloaded yet, once
+    except (StravaError, urllib.error.URLError) as e:
+        return None, f"Couldn't load the baseline ride: {e}"
+    e = other.efforts
+    if ref["start_index"] is not None:
+        row = e[(e["segment_id"] == segment_id) & (e["start_index"] == ref["start_index"])]
+    else:
+        found = find_effort(e, segment_id, ref["duration_s"])
+        row = e[(e["segment_id"] == segment_id) & (e["start_index"] == found.start_index)]
+    date = f" · {ref['date']:%Y-%m-%d}" if ref.get("date") is not None else ""
+    return {"ride": other, "efforts": row, "label": f"{title}{date} · {format_duration(ref['duration_s'])}"}, ""
+
+
+def recent_lines(ride: Ride, segment_id: int, k: int) -> list[tuple[Ride, pd.DataFrame, str]]:
+    """The k most recent downloaded rides on the segment before this one: (ride, its efforts, label)."""
+    if k == 0:
+        return []
+    out, seen = [], {}
+    for r in previous_rides(cached_segment_efforts(segment_id), before=ride.start_time, n=k).itertuples():
+        other = get_ride(int(r.activity_id))  # downloaded already, so no API call
+        label = f"{r.start_time:%d %b}"
+        seen[label] = seen.get(label, 0) + 1
+        if seen[label] > 1:
+            label += f" ({seen[label]})"
+        out.append((other, other.efforts[other.efforts["segment_id"] == segment_id], label))
+    return out
+
+
+def summary_line(name: str, current: pd.DataFrame, baseline: pd.Series | None, a: float, b: float, metric: str) -> str:
+    """One line above a chart: this ride's number for the section against the baseline's."""
+    gap = metric == "gap_s"
+    mine = float(section_summary(current, a, b, gap).mean())  # several efforts: their mean
+    if gap:
+        side = "behind" if mine > 0 else "ahead of"
+        return f"**{name}** · this ride {abs(mine):.1f} s {side} the baseline at the end"
+    unit, dp = UNITS[metric]
+    text = f"**{name}** · this ride {mine:.{dp}f} {unit}"
+    if baseline is not None:
+        base = float(section_summary(baseline.to_frame(), a, b).iloc[0])
+        text += f", baseline {base:.{dp}f} ({mine - base:+.{dp}f})"
+    return text
+
+
+def show_analysis(ride: Ride, segment_id: int) -> None:
+    """The chosen metric from 300 m before to 300 m after the segment, or each chosen section."""
+    st.markdown("#### Segment analysis")
+    e = ride.efforts[ride.efforts["segment_id"] == segment_id].sort_values("start_index")
+    length_m = float(e["segment_distance_km"].iloc[0]) * 1000
+    cols = st.columns(2)
+    split = cols[0].segmented_control("Split", [NO_SPLIT, SECTIONS], default=NO_SPLIT, key="split") or NO_SPLIT
+    average = True
+    if len(e) > 1:
+        mode = cols[1].segmented_control(
+            "Show", [EFFORT, AVERAGE], default=AVERAGE, key="mode",
+            help="Average: the mean of this ride's efforts. Effort: every effort, one line each.",
+        ) or AVERAGE  # fmt: skip
+        average = mode == AVERAGE
+    metric = st.segmented_control(
+        "Metric", list(METRICS), default="speed_kmh", key="metric", format_func=SHORT.get,
+    ) or "speed_kmh"  # fmt: skip
+
+    if split == SECTIONS:
+        seg = cut_effort(ride.points, e["start_index"].iloc[0], e["end_index"].iloc[0])
+        parts = terrain_parts(seg, length_m)
+        profile = elevation_profile(seg, length_m)
+        if not profile.empty:
+            st.plotly_chart(parts_profile_figure(profile, parts), width="stretch")
+            st.caption("This segment's profile from this ride, cut where the grade changes most. "
+                       "Dotted purple: the grade, averaged over 50 m (right axis).")  # fmt: skip
+        chosen = st.multiselect("Sections", list(parts), default=list(parts)[:1], key=f"sections_{segment_id}_{len(parts)}")
+        if not chosen:
+            st.info("Choose one or more sections.")
+            return
+        sections = {name: parts[name] for name in parts if name in chosen}  # in segment order
+    else:
+        sections = {"Whole segment": (0.0, length_m)}
+
+    kind = st.session_state.get("baseline") or PR
+    baseline, why = find_baseline(ride, segment_id, average, kind)
+    if baseline is None:
+        st.caption(f"No baseline: {why}")
+    recent = recent_lines(ride, segment_id, st.session_state.get("recent_k", 0))
+    if metric == "gap_s" and baseline is None:
+        st.info("Time gap needs a baseline.")
         return
 
-    gaps = time_gap(curves, ref)
-    overall = gaps.mean(axis=1)  # the average effort's gap, or the single effort's
-    stretches = worst_stretches(overall)
-    if average:
-        who = "your average loses"
-    elif gaps.shape[1] == 1:
-        who = "your effort loses"
-    else:
-        who = "your efforts lose, on average,"
-    cols = st.columns(2)
-    cols[0].metric("Reference average" if average else "Reference time", format_duration(ref.iloc[-1]))
-    cols[1].metric(
-        "Final gap" if gaps.shape[1] == 1 else "Final gap (average)", format_gap(overall.iloc[-1]),
-        help="Seconds behind the reference at the finish; negative means ahead.",
+    for name, (a, b) in sections.items():
+        cur = ride_lines(ride.points, e, length_m, a, b, average, "This ride")
+        base = None
+        if baseline is not None:
+            lines = ride_lines(baseline["ride"].points, baseline["efforts"], length_m, a, b, True, "baseline")
+            base = {col: df.iloc[:, 0].rename(baseline["label"]) for col, df in lines.items()}
+        rec = [ride_lines(r.points, re, length_m, a, b, average, label) for r, re, label in recent]
+        if metric == "gap_s":
+            current = time_gap(cur["time_s"], base["time_s"])
+            others = time_gap(pd.concat([r["time_s"] for r in rec], axis=1), base["time_s"]) if rec else None
+            base_line = None
+        else:
+            current = cur[metric]
+            others = pd.concat([r[metric] for r in rec], axis=1) if rec else None
+            base_line = base[metric] if base else None
+        st.markdown(summary_line(name, current, base_line, a, b, metric))
+        fig = analysis_figure(current, base_line, others, a, b, METRICS[metric], gap=metric == "gap_s",
+                              height=360 if split == NO_SPLIT else 280)  # fmt: skip
+        st.plotly_chart(fig, width="stretch", key=f"analysis_{name}")
+    st.caption(
+        "Shaded: the segment or section, with 300 m either side. Distance counts from each effort's own start line. "
+        "Power and cadence are smoothed over 5 s; heart-rate dropouts are skipped. "
+        "Time gap: seconds behind the baseline since the start of the section (negative: ahead)."
     )
-    previous_gaps = time_gap(previous, ref) if previous is not None else None
-    st.plotly_chart(gap_figure(gaps, stretches, reference="reference", previous=previous_gaps), width="stretch")
-    if stretches.empty:
-        st.caption(f"No stretch where {who} time against the reference.")
-    else:
-        lines = [f"{r.start_m:.0f}–{r.end_m:.0f} m: {format_gap(r.lost_s)}" for r in stretches.itertuples()]
-        st.caption(f"Shaded: where {who} most time. " + " · ".join(lines))
 
 
 def show_ride(ride: Ride) -> None:
@@ -382,12 +395,13 @@ def show_ride(ride: Ride) -> None:
     st.caption("Segments are coloured by their gap to the reference: green ahead, yellow level, red behind "
                "(full red at 20% slower). The selected segment has a dark outline.")
     if segment_id is not None:
-        show_efforts(ride, segment_id)
+        show_segment(ride, segment_id)
     elif not overview.empty:
-        st.info("Tick a segment in the table above to see its efforts and compare them with your PR.")
+        st.info("Tick a segment in the table above to analyse it.")
 
 
 activity_id = pick_ride()
+pick_comparison()
 if activity_id:
     try:
         show_ride(get_ride(activity_id))

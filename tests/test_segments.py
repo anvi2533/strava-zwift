@@ -3,24 +3,17 @@ import pandas as pd
 import pytest
 
 from strava_zwift.maps import Highlight, WorldMap, gap_color, ride_figure
-from strava_zwift.charts import effort_time_figure, gap_figure
 from strava_zwift.segments import (
     average_by_ride,
-    average_curve,
     choose_reference,
     cut_effort,
-    effort_curves,
     find_effort,
     format_duration,
     hr_at,
-    hr_summary,
     previous_rides,
-    resample_effort,
     ride_overview,
     segment_efforts,
     segments_table,
-    time_gap,
-    worst_stretches,
 )
 
 
@@ -110,156 +103,9 @@ def test_selected_segment_is_drawn_last_under_the_route(points):
     assert fig.data[1].line.width > fig.data[0].line.width
 
 
-def effort_points(distance_m, elapsed_s):
-    return pd.DataFrame({"seg_distance_m": distance_m, "seg_elapsed_s": elapsed_s})
-
-
-def test_resample_gives_10_m_steps_and_rising_time():
-    rng = np.random.default_rng(1)
-    speed = rng.uniform(5, 12, 60)  # m/s, one point per second
-    seg = effort_points(np.concatenate([[0], np.cumsum(speed)]), np.arange(61.0))
-    length = seg["seg_distance_m"].iloc[-1]
-    curve = resample_effort(seg, length)
-    assert curve.index[0] == 0 and curve.index[-1] == length
-    assert np.allclose(np.diff(curve.index[:-1]), 10)
-    assert curve.iloc[0] == 0 and curve.iloc[-1] == pytest.approx(60)
-    assert (np.diff(curve.to_numpy()) > 0).all()
-
-
-def test_resample_interpolates_between_points():
-    seg = effort_points([0, 20, 40], [0, 2, 6])  # 10 m/s, then 5 m/s
-    curve = resample_effort(seg, 40)
-    assert list(curve) == [0, 1, 2, 4, 6]
-
-
-def test_resample_keeps_first_time_when_stopped():
-    seg = effort_points([0, 10, 10, 10, 20], [0, 1, 2, 3, 4])
-    curve = resample_effort(seg, 20)
-    assert list(curve) == [0, 1, 4]
-
-
-def test_efforts_of_different_recorded_lengths_align_at_the_finish():
-    short = effort_points([0, 50, 100, 150, 194], [0, 5, 10, 15, 20])
-    long = effort_points([0, 50, 100, 150, 206], [0, 5, 10, 15, 21])
-    a, b = resample_effort(short, 200), resample_effort(long, 200)
-    assert list(a.index) == list(b.index)
-    assert a.iloc[-1] == 20 and b.iloc[-1] == 21
-
-
-def test_average_of_identical_efforts_is_the_effort():
-    curve = resample_effort(effort_points([0, 30, 60, 100], [0, 3, 7, 12]), 100)
-    curves = pd.DataFrame({"Effort 1": curve, "Effort 2": curve})
-    pd.testing.assert_series_equal(average_curve(curves), curve.rename("Average"))
-
-
-def test_average_is_the_mean_time_at_each_distance():
-    a = resample_effort(effort_points([0, 100], [0, 10]), 100)
-    b = resample_effort(effort_points([0, 100], [0, 20]), 100)
-    avg = average_curve(pd.DataFrame({"Effort 1": a, "Effort 2": b}))
-    assert list(avg) == [0, 1.5, 3, 4.5, 6, 7.5, 9, 10.5, 12, 13.5, 15]
-
-
-def test_effort_curves_has_one_column_per_effort(efforts, points):
-    curves = effort_curves(efforts, 1, points)
-    assert list(curves.columns) == ["Effort 1", "Effort 2", "Effort 3"]
-    assert curves.index[-1] == 200  # the segment's official length
-    assert list(curves.iloc[-1]) == [20, 18, 22]
-
-
-def test_effort_time_figure_draws_a_line_per_curve(efforts, points):
-    curves = effort_curves(efforts, 1, points)
-    assert len(effort_time_figure(curves).data) == 3
-    assert len(effort_time_figure(average_curve(curves)).data) == 1
-
-
-def test_gap_against_itself_is_zero_everywhere():
-    curve = resample_effort(effort_points([0, 30, 60, 100], [0, 3, 7, 12]), 100)
-    gap = time_gap(curve.rename("Effort 1"), curve)
-    assert (gap["Effort 1"] == 0).all()
-    assert worst_stretches(gap["Effort 1"]).empty
-
-
-def test_uniformly_slower_effort_has_steadily_growing_gap():
-    distance = np.arange(0, 1001, 10.0)
-    ref = resample_effort(effort_points(distance, distance / 10), 1000)  # 10 m/s
-    slow = resample_effort(effort_points(distance, distance / 10 * 1.1), 1000)  # 10% slower
-    gap = time_gap(slow.rename("Effort 1"), ref)["Effort 1"]
-    assert gap.iloc[-1] == pytest.approx(10)
-    assert np.allclose(np.diff(gap.to_numpy()), 0.1)
-
-
-def test_gap_has_one_column_per_effort():
-    ref = resample_effort(effort_points([0, 100], [0, 10]), 100)
-    curves = pd.DataFrame({"Effort 1": ref + 1, "Effort 2": ref * 2})
-    gap = time_gap(curves, ref)
-    assert list(gap.columns) == ["Effort 1", "Effort 2"]
-    assert gap["Effort 1"].iloc[-1] == 1 and gap["Effort 2"].iloc[-1] == 10
-
-
-def test_gap_needs_the_same_distance_grid():
-    a = resample_effort(effort_points([0, 100], [0, 10]), 100)
-    b = resample_effort(effort_points([0, 200], [0, 20]), 200)
-    with pytest.raises(ValueError):
-        time_gap(a, b)
-
-
-def test_worst_stretches_finds_where_time_is_lost():
-    distance = np.arange(0, 1001, 10.0)
-    # Lose 5 s between 300 and 350 m, 2 s between 700 and 750 m, gain 3 s at 500-550 m.
-    gap = pd.Series(np.interp(distance, [0, 300, 350, 500, 550, 700, 750, 1000], [0, 0, 5, 5, 2, 2, 4, 4]), index=distance)
-    worst = worst_stretches(gap, n=3, window_m=50)
-    assert list(worst["start_m"]) == [300, 700]
-    assert list(worst["lost_s"]) == pytest.approx([5, 2])
-
-
-def test_worst_stretches_default_window_is_a_twentieth_of_the_segment():
-    distance = np.arange(0, 1291, 10.0)
-    gap = pd.Series(np.where(distance >= 700, 3.0, 0.0), index=distance)  # 3 s lost between 690 and 700 m
-    worst = worst_stretches(gap)
-    assert list(worst["start_m"]) == [630]  # 1290 / 20 = 64.5, rounded up to 70 m windows
-    assert list(worst["end_m"]) == [700]
-
-
-def test_neighbouring_windows_merge_into_one_stretch():
-    distance = np.arange(0, 1001, 10.0)
-    # Lose 4 s over 100-200 m (two 50 m windows), then 1 s at 500-550 m and 0.5 s at 800-850 m.
-    gap = pd.Series(np.interp(distance, [0, 100, 150, 200, 500, 550, 800, 850, 1000],
-                              [0, 0, 2.5, 4, 4, 5, 5, 5.5, 5.5]), index=distance)  # fmt: skip
-    worst = worst_stretches(gap, n=3, window_m=50)
-    assert list(zip(worst["start_m"], worst["end_m"])) == [(100, 200), (500, 550), (800, 850)]
-    assert list(worst["lost_s"]) == pytest.approx([4, 1, 0.5])
-
-
-def test_steady_loss_does_not_mark_the_whole_segment():
-    distance = np.arange(0, 1001, 10.0)
-    worst = worst_stretches(pd.Series(distance / 100, index=distance), window_m=50)
-    # Every window loses 0.5 s; only the 6 first-ranked windows are joined.
-    assert list(zip(worst["start_m"], worst["end_m"])) == [(0, 300)]
-    assert worst["lost_s"].iloc[0] == pytest.approx(3)
-
-
-def test_at_most_n_stretches():
-    distance = np.arange(0, 1001, 10.0)
-    bumps = np.zeros_like(distance)
-    for start in (0, 200, 400, 600, 800):
-        bumps[distance > start + 20] += 1  # 1 s lost in each of five separate windows
-    worst = worst_stretches(pd.Series(bumps, index=distance), n=3, window_m=50)
-    assert len(worst) == 3
-
-
 def test_find_effort_picks_closest_time(efforts):
     row = find_effort(efforts, 1, 17.5)
     assert row.start_index == 40  # the 18 s lap is closest to 17.5 s
-
-
-def test_gap_figure_marks_zero_line_and_stretches():
-    distance = np.arange(0, 101, 10.0)
-    gaps = pd.DataFrame({"Effort 1": distance / 10}, index=distance)
-    stretches = pd.DataFrame({"start_m": [0, 40, 80], "end_m": [20, 60, 100], "lost_s": [2.0, 2.0, 2.0]})
-    fig = gap_figure(gaps, stretches)
-    assert len(fig.data) == 1
-    assert fig.data[0].name == "Effort 1 (+10.0 s)"
-    assert len(fig.layout.shapes) == 4  # 3 stretches and the zero line
 
 
 def test_overview_has_one_row_per_segment_in_ride_order(efforts):
@@ -268,16 +114,6 @@ def test_overview_has_one_row_per_segment_in_ride_order(efforts):
     assert list(ov["efforts"]) == [3, 1]
     assert list(ov["my_s"]) == [20, 40]  # the sprint's three efforts average 20 s
     assert list(ov["best_s"]) == [18, 40]
-
-
-def test_overview_gaps_match_the_m4_calculation(efforts, points):
-    # The reference: an effort on the Sprint taking 16 s.
-    ref_points = pd.DataFrame({"elapsed_s": np.arange(17.0), "distance_m": np.linspace(0, 200, 17)})
-    ref = resample_effort(cut_effort(ref_points, 0, 16), 200)
-    m4_gap = time_gap(average_curve(effort_curves(efforts, 1, points)), ref).iloc[-1, 0]
-    ov = ride_overview(efforts, {1: ref.iloc[-1]})
-    assert ov.loc[ov["segment"] == "Sprint", "gap_s"].item() == pytest.approx(m4_gap)
-    assert ov.loc[ov["segment"] == "Sprint", "gap_pct"].item() == pytest.approx(25)
 
 
 def test_overview_without_a_reference_has_no_gap(efforts):
@@ -359,15 +195,6 @@ def test_average_by_ride_of_no_efforts():
     assert average_by_ride(pd.DataFrame(columns=["activity_id", "ride", "start_time", "lap", "duration_s"])).empty
 
 
-def test_average_against_average_reference(efforts, points):
-    # Comparing a ride's average with another ride's average uses the same distance grid.
-    mine = average_curve(effort_curves(efforts, 1, points))
-    ref = mine - 2  # a reference average 2 s faster throughout
-    gap = time_gap(mine, ref)
-    assert list(gap.columns) == ["Average"]
-    assert (gap["Average"] == 2).all()
-
-
 def efforts_on_days(*days_and_times):
     rows = []
     for activity_id, (day, times) in enumerate(days_and_times, start=1):
@@ -397,18 +224,6 @@ def test_previous_rides_skips_this_ride_and_later_ones():
 def test_previous_rides_when_there_are_none():
     cached = efforts_on_days((20, [180]))
     assert previous_rides(cached, before=pd.Timestamp("2026-12-20 09:00", tz="UTC")).empty
-
-
-def test_previous_rides_are_dashed_lines_in_both_charts():
-    distance = np.arange(0, 101, 10.0)
-    mine = pd.DataFrame({"Effort 1": distance / 10}, index=distance)
-    previous = pd.DataFrame({"12 Dec": distance / 9, "09 Dec": distance / 8}, index=distance)
-    fig = effort_time_figure(mine, previous)
-    assert [t.name for t in fig.data] == ["12 Dec (0:11)", "09 Dec (0:12)", "Effort 1 (0:10)"]
-    assert fig.data[0].line.dash == "dash" and fig.data[2].line.dash is None
-    ref = pd.Series(distance / 20, index=distance)
-    gaps = gap_figure(mine.sub(ref, axis=0), previous=previous.sub(ref, axis=0))
-    assert [t.name for t in gaps.data][:2] == ["12 Dec (+6.1 s)", "09 Dec (+7.5 s)"]
 
 
 def hr_points(hr):
@@ -442,11 +257,3 @@ def test_segment_efforts_without_hr_are_missing(efforts, points):
     assert sprint["hr_start"].isna().all() and sprint["hr_end"].isna().all()
 
 
-def test_hr_summary_follows_the_mode():
-    efforts = pd.DataFrame({"effort": [1, 2], "hr_start": [150.0, 160.0], "hr_end": [170.0, np.nan]})
-    each = hr_summary(efforts, average=False)
-    assert list(each["name"]) == ["Effort 1", "Effort 2"]
-    assert each["hr_rise"].iloc[0] == 20 and np.isnan(each["hr_rise"].iloc[1])
-    avg = hr_summary(efforts, average=True)
-    assert list(avg["name"]) == ["Average"]
-    assert avg["hr_start"].iloc[0] == 155 and avg["hr_end"].iloc[0] == 170

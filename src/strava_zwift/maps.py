@@ -24,9 +24,10 @@ from PIL import Image
 from strava_zwift.strava_api import PROJECT_DIR
 
 MAPS_DIR = PROJECT_DIR / "maps"
-ROUTE_COLOR = "#ffffff"  # white, so the gap colours of the segments under it stand out
-SEGMENT_COLOR = "#ffd400"
-SELECTED_COLOR = "#7b2cbf"
+ROUTE_COLOR = "#ffffff"  # the ride line, drawn only on OpenStreetMap: Zwift maps already show the roads
+SEGMENT_COLOR = "#e8652b"  # one colour for every segment
+CASING_COLOR = "rgba(255, 255, 255, 0.7)"  # light edge around segment lines and end dots
+MAP_OPACITY = 0.6  # world map shown 40% transparent over white, so the segments stand out
 Image.MAX_IMAGE_PIXELS = None  # world maps are large, and they are our own files
 
 
@@ -38,42 +39,29 @@ class Highlight:
     lat: np.ndarray
     lon: np.ndarray
     selected: bool = False
-    color: str | None = None  # e.g. from gap_color(); None uses the default colours
     hover: str | None = None  # hover text; defaults to the name
 
 
-GAP_COLORS = [(-1.0, (26, 152, 80)), (0.0, (254, 224, 139)), (1.0, (215, 48, 39))]  # green, yellow, red
+def _line_styles(h: Highlight) -> list[dict]:
+    """Line styles to draw for one highlight, bottom first: a light casing under an orange line."""
+    width = 5 if h.selected else 4
+    return [dict(color=CASING_COLOR, width=width + 4), dict(color=SEGMENT_COLOR, width=width)]
 
 
-def gap_color(gap_pct: float, limit_pct: float = 20) -> str:
-    """Green when ahead of the reference, yellow when level, red when behind.
-
-    Full green/red at ``limit_pct`` percent ahead/behind; grey when unknown.
-    """
-    if gap_pct is None or np.isnan(gap_pct):
-        return "#9e9e9e"
-    t = float(np.clip(gap_pct / limit_pct, -1, 1))
-    (t0, c0), (t1, c1) = (GAP_COLORS[0], GAP_COLORS[1]) if t <= 0 else (GAP_COLORS[1], GAP_COLORS[2])
-    f = (t - t0) / (t1 - t0)
-    return "#" + "".join(f"{round(a + (b - a) * f):02x}" for a, b in zip(c0, c1))
+def _end_markers(h: Highlight) -> dict:
+    """Start and end marks: the same solid orange dot, with a light edge."""
+    return dict(size=13 if h.selected else 11, color=SEGMENT_COLOR, line=dict(color=CASING_COLOR, width=2))
 
 
-def _highlight_styles(h: Highlight) -> list[dict]:
-    """Line styles to draw for one highlight, bottom first.
-
-    A coloured selected segment gets a dark outline, so it stands out from the
-    others while keeping its gap colour.
-    """
-    if h.color is None:
-        return [dict(color=SELECTED_COLOR, width=11)] if h.selected else [dict(color=SEGMENT_COLOR, width=8)]
-    if h.selected:
-        return [dict(color="#222222", width=18), dict(color=h.color, width=12)]
-    return [dict(color=h.color, width=10)]
+def _end_hover(h: Highlight) -> list[str]:
+    name = h.hover or h.name
+    return [f"Start: {name}", f"End: {name}"]
 
 
 def _ordered(highlights) -> list[Highlight]:
-    """Unselected first, so the selected segment is drawn on top."""
-    return sorted(highlights, key=lambda h: h.selected)
+    """Selected first, so the other segments draw on top of it and a long selected
+    segment (e.g. a whole route) doesn't hide the short ones."""
+    return sorted(highlights, key=lambda h: not h.selected)
 
 
 @dataclass(frozen=True)
@@ -176,13 +164,19 @@ def _cropped_image(path: Path, box: tuple[int, int, int, int], max_side: int) ->
     scale = max_side / max(crop.size)
     if scale < 1:
         crop = crop.resize((round(crop.width * scale), round(crop.height * scale)), Image.LANCZOS)
-    return crop
+    return Image.blend(Image.new("RGB", crop.size, "white"), crop, MAP_OPACITY)
+
+
+def faded(color: str, opacity: float = MAP_OPACITY) -> str:
+    """A ``#rrggbb`` colour as it looks at this opacity over white."""
+    rgb = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(255 - (255 - c) * opacity):02x}" for c in rgb)
 
 
 def world_figure(
     points: pd.DataFrame, wm: WorldMap, highlights=(), max_side: int = 2600
 ) -> go.Figure:
-    """The route, with highlights under it, over the part of the world image it covers.
+    """Segment highlights over the part of the world image the route covers.
 
     The view is the route plus a margin. The image covers a wider area, so the map
     still fills the chart when its shape differs from the view's.
@@ -198,51 +192,67 @@ def world_figure(
         sizex=ir - il, sizey=ib - it,
         sizing="stretch", layer="below",
     )  # fmt: skip
-    for h in _ordered(highlights):
-        hx, hy = wm.to_pixels(h.lat, h.lon)
-        for style in _highlight_styles(h):
+    pixels = [tuple(np.asarray(v) for v in wm.to_pixels(h.lat, h.lon)) for h in _ordered(highlights)]
+    for h, (hx, hy) in zip(_ordered(highlights), pixels):
+        for style in _line_styles(h):
             fig.add_trace(
                 go.Scatter(
-                    x=hx, y=hy, mode="lines", line=style, opacity=0.9,
+                    x=hx, y=hy, mode="lines", line=style,
                     name=h.name, hovertemplate=f"{h.hover or h.name}<extra></extra>",
                 )  # fmt: skip
             )
-    fig.add_trace(
-        go.Scatter(
-            x=x, y=y, mode="lines", line=dict(color=ROUTE_COLOR, width=2),
-            name="Route", hoverinfo="skip",
-        )  # fmt: skip
-    )
+    for h, (hx, hy) in zip(_ordered(highlights), pixels):  # start and end marks on top of every line
+        fig.add_trace(
+            go.Scatter(
+                x=hx[[0, -1]], y=hy[[0, -1]], mode="markers", marker=_end_markers(h),
+                name=f"{h.name} start/end", text=_end_hover(h), hovertemplate="%{text}<extra></extra>",
+            )  # fmt: skip
+        )
     fig.update_xaxes(range=[left, right], visible=False)
     fig.update_yaxes(range=[bottom, top], visible=False, scaleanchor="x", scaleratio=1)
     fig.update_layout(
         margin=dict(l=0, r=0, t=0, b=0), height=650, showlegend=False,
-        plot_bgcolor=wm.background_color, dragmode="pan",
+        plot_bgcolor=faded(wm.background_color), dragmode="pan",
     )  # fmt: skip
     return fig
 
 
 def osm_figure(points: pd.DataFrame, highlights=()) -> go.Figure:
-    """The route, with highlights under it, on OpenStreetMap tiles."""
+    """The route, with segment highlights on top, on OpenStreetMap tiles."""
     p = points.dropna(subset=["lat", "lon"])
     lat0, lat1, lon0, lon1 = p["lat"].min(), p["lat"].max(), p["lon"].min(), p["lon"].max()
     span = max(lat1 - lat0, (lon1 - lon0) * np.cos(np.radians((lat0 + lat1) / 2)), 1e-4)
     zoom = float(np.clip(np.log2(360 / span) - 1.2, 1, 17))
     fig = go.Figure()
-    for h in _ordered(highlights):
-        for style in _highlight_styles(h):
-            fig.add_trace(
-                go.Scattermap(
-                    lat=h.lat, lon=h.lon, mode="lines", line=style, opacity=0.9,
-                    name=h.name, hovertemplate=f"{h.hover or h.name}<extra></extra>",
-                )  # fmt: skip
-            )
     fig.add_trace(
         go.Scattermap(
             lat=p["lat"], lon=p["lon"], mode="lines",
             line=dict(color=ROUTE_COLOR, width=2), name="Route", hoverinfo="skip",
         )  # fmt: skip
     )
+    for h in _ordered(highlights):
+        for style in _line_styles(h):
+            fig.add_trace(
+                go.Scattermap(
+                    lat=h.lat, lon=h.lon, mode="lines", line=style,
+                    name=h.name, hovertemplate=f"{h.hover or h.name}<extra></extra>",
+                )  # fmt: skip
+            )
+    for h in _ordered(highlights):  # start and end marks on top of every line
+        lat, lon = np.asarray(h.lat), np.asarray(h.lon)
+        size = _end_markers(h)["size"]  # map markers have no outline: a light dot under the orange one
+        fig.add_trace(
+            go.Scattermap(
+                lat=lat[[0, -1]], lon=lon[[0, -1]], mode="markers", marker=dict(size=size + 4, color=CASING_COLOR),
+                name=f"{h.name} start/end edge", hoverinfo="skip",
+            )  # fmt: skip
+        )
+        fig.add_trace(
+            go.Scattermap(
+                lat=lat[[0, -1]], lon=lon[[0, -1]], mode="markers", marker=dict(size=size, color=SEGMENT_COLOR),
+                name=f"{h.name} start/end", text=_end_hover(h), hovertemplate="%{text}<extra></extra>",
+            )  # fmt: skip
+        )
     fig.update_layout(
         map=dict(style="open-street-map", center=dict(lat=(lat0 + lat1) / 2, lon=(lon0 + lon1) / 2), zoom=zoom),
         margin=dict(l=0, r=0, t=0, b=0), height=650, showlegend=False,

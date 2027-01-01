@@ -6,9 +6,12 @@ import pytest
 from PIL import Image
 
 from strava_zwift.maps import (
+    SEGMENT_COLOR,
+    Highlight,
     WorldMap,
     choose_background,
     crop_box,
+    faded,
     load_world_map,
     ride_figure,
     world_maps,
@@ -108,15 +111,25 @@ def test_world_maps_skips_calibration_without_image(tiny_world):
     assert [w.world for w in world_maps(tiny_world)] == ["tiny"]
 
 
-def test_ride_figure_draws_route_on_world_image(tiny_world):
+def test_ride_figure_draws_segments_but_no_route_on_world_image(tiny_world):
     wm = load_world_map(tiny_world / "tiny.json")
-    fig, name = ride_figure(points([0.2, 0.8], [0.3, 0.7]), "VirtualRide", [wm])
+    route = points([0.2, 0.8], [0.3, 0.7])
+    fig, name = ride_figure(route, "VirtualRide", [wm], [Highlight("Climb", route["lat"], route["lon"])])
     assert name == "Tiny"
     assert len(fig.layout.images) == 1
-    np.testing.assert_allclose(fig.data[0].x, [24, 56])
+    assert "Route" not in [t.name for t in fig.data]  # the world image already shows the roads
+    casing, line = fig.data[0], fig.data[1]
+    np.testing.assert_allclose(line.x, [24, 56])
+    assert line.line.color == SEGMENT_COLOR and casing.line.width > line.line.width
 
 
 def test_ride_figure_uses_osm_for_outdoor_ride():
     fig, name = ride_figure(points([59.3, 59.4], [18.0, 18.1]), "Ride", [WATOPIA])
     assert name == "OpenStreetMap"
     assert fig.layout.map.style == "open-street-map"
+
+
+def test_faded_colour_is_the_colour_at_map_opacity_over_white():
+    assert faded("#000000", 0.6) == "#666666"
+    assert faded("#ffffff", 0.6) == "#ffffff"
+    assert faded("#0884e2", 1.0) == "#0884e2"

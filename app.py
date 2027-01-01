@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import urllib.error
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
 from strava_zwift.analysis import METRICS, best_average_ride, ride_lines, section_summary, time_gap
 from strava_zwift.charts import analysis_figure, parts_profile_figure
-from strava_zwift.maps import Highlight, choose_background, gap_color, ride_figure, world_maps
+from strava_zwift.maps import Highlight, choose_background, ride_figure, world_maps
 from strava_zwift.segments import (
     choose_reference,
     cut_effort,
@@ -136,37 +135,26 @@ def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
     event = st.dataframe(
         table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
         key=f"overview_{ride.id}", height=35 * (len(table) + 1) + 3,
+        selection_default={"selection": {"rows": [0]}},  # the first segment is ticked when the ride opens
         column_config={
             "Gap (s)": st.column_config.NumberColumn(format="%+.1f"),
             "Gap (%)": st.column_config.NumberColumn(format="%+.1f%%"),
         },
     )  # fmt: skip
     rows = event.selection.rows if event else []
-    touched = f"overview_touched_{ride.id}"
-    if rows:
-        st.session_state[touched] = True
-    elif not st.session_state.get(touched):
-        return ov, int(ov["segment_id"].iloc[0])  # the first segment until a row is ticked
     # Row positions refer to the original order, so sorting in the table doesn't change them.
     return ov, (int(ov["segment_id"].iloc[rows[0]]) if rows else None)
 
 
 def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFrame) -> list[Highlight]:
-    """Every segment effort to mark on the map, coloured by the segment's gap to its reference.
-
-    Segments covering most of the ride (e.g. a whole Zwift route) are marked
-    only when selected; otherwise they would hide the shorter segments.
-    """
+    """The selected segment's efforts to mark on the map, with its gap to the reference in the hover text."""
     p, e = ride.points, ride.efforts
-    if e.empty:
+    if e.empty or selected_id is None:
         return []
     gaps = overview.set_index("segment_id")
-    ride_km = p["distance_m"].iloc[-1] / 1000
     lat, lon = p["lat"].to_numpy(), p["lon"].to_numpy()
     out = []
-    for row in e.itertuples():
-        if row.segment_id != selected_id and row.distance_km >= 0.8 * ride_km:
-            continue
+    for row in e[e["segment_id"] == selected_id].itertuples():
         g = gaps.loc[row.segment_id] if row.segment_id in gaps.index else None
         has_gap = g is not None and not pd.isna(g["gap_s"])
         hover = f"{row.segment} (effort {row.lap})"
@@ -177,8 +165,7 @@ def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFra
                 name=f"{row.segment} (effort {row.lap})",
                 lat=lat[int(row.start_index) : int(row.end_index) + 1],
                 lon=lon[int(row.start_index) : int(row.end_index) + 1],
-                selected=row.segment_id == selected_id,
-                color=gap_color(g["gap_pct"] if has_gap else np.nan),
+                selected=True,
                 hover=hover,
             )
         )
@@ -197,17 +184,17 @@ def show_segment(ride: Ride, segment_id: int) -> None:
             "Avg speed (km/h)": efforts["avg_speed_kmh"].round(1),
             "Starts at (km)": efforts["start_km"].round(2),
             "Starts at (ride time)": efforts["start_ride_s"].map(format_duration),
-            "PR rank": efforts["pr_rank"].fillna("–"),
-            "HR start (bpm)": efforts["hr_start"].map(format_bpm),
-            "HR end (bpm)": efforts["hr_end"].map(format_bpm),
+            "PR rank": efforts["pr_rank"].map(format_whole),
+            "HR start (bpm)": efforts["hr_start"].map(format_whole),
+            "HR end (bpm)": efforts["hr_end"].map(format_whole),
         }
     )
     st.dataframe(table, hide_index=True, width="stretch")
     show_analysis(ride, segment_id)
 
 
-def format_bpm(bpm: float) -> str:
-    return "–" if pd.isna(bpm) else f"{bpm:.0f}"
+def format_whole(value: float) -> str:
+    return "–" if pd.isna(value) else f"{value:.0f}"
 
 
 def default_reference(segment_id: int, warn: bool = True) -> dict | None:
@@ -307,8 +294,27 @@ def summary_line(name: str, current: pd.DataFrame, baseline: pd.Series | None, a
     return text
 
 
+def segment_parts(ride: Ride, segment_id: int) -> tuple[pd.DataFrame, dict, float]:
+    """The selected segment's first effort in this ride, its terrain sections and its length (m)."""
+    e = ride.efforts[ride.efforts["segment_id"] == segment_id].sort_values("start_index")
+    length_m = float(e["segment_distance_km"].iloc[0]) * 1000
+    seg = cut_effort(ride.points, e["start_index"].iloc[0], e["end_index"].iloc[0])
+    return seg, terrain_parts(seg, length_m), length_m
+
+
+def show_profile(ride: Ride, segment_id: int) -> None:
+    """The segment's elevation and grade, shaded into the suggested terrain sections."""
+    seg, parts, length_m = segment_parts(ride, segment_id)
+    profile = elevation_profile(seg, length_m)
+    if profile.empty:
+        return
+    st.plotly_chart(parts_profile_figure(profile, parts), width="stretch")
+    st.caption("This segment's profile from this ride, cut where the grade changes most. "
+               "Dotted purple: the grade, averaged over 50 m (right axis).")  # fmt: skip
+
+
 def show_analysis(ride: Ride, segment_id: int) -> None:
-    """The chosen metric from 300 m before to 300 m after the segment, or each chosen section."""
+    """The chosen metric from 300 m before to 300 m after the segment, or the chosen section."""
     st.markdown("#### Segment analysis")
     e = ride.efforts[ride.efforts["segment_id"] == segment_id].sort_values("start_index")
     length_m = float(e["segment_distance_km"].iloc[0]) * 1000
@@ -326,18 +332,12 @@ def show_analysis(ride: Ride, segment_id: int) -> None:
     ) or "speed_kmh"  # fmt: skip
 
     if split == SECTIONS:
-        seg = cut_effort(ride.points, e["start_index"].iloc[0], e["end_index"].iloc[0])
-        parts = terrain_parts(seg, length_m)
-        profile = elevation_profile(seg, length_m)
-        if not profile.empty:
-            st.plotly_chart(parts_profile_figure(profile, parts), width="stretch")
-            st.caption("This segment's profile from this ride, cut where the grade changes most. "
-                       "Dotted purple: the grade, averaged over 50 m (right axis).")  # fmt: skip
-        chosen = st.multiselect("Sections", list(parts), default=list(parts)[:1], key=f"sections_{segment_id}_{len(parts)}")
-        if not chosen:
-            st.info("Choose one or more sections.")
-            return
-        sections = {name: parts[name] for name in parts if name in chosen}  # in segment order
+        _, parts, _ = segment_parts(ride, segment_id)
+        names = list(parts)
+        chosen = st.segmented_control(
+            "Section", names, default=names[0], key=f"section_{segment_id}_{len(parts)}",
+        ) or names[0]  # fmt: skip
+        sections = {chosen: parts[chosen]}
     else:
         sections = {"Whole segment": (0.0, length_m)}
 
@@ -367,7 +367,7 @@ def show_analysis(ride: Ride, segment_id: int) -> None:
             base_line = base[metric] if base else None
         st.markdown(summary_line(name, current, base_line, a, b, metric))
         fig = analysis_figure(current, base_line, others, a, b, METRICS[metric], gap=metric == "gap_s",
-                              height=360 if split == NO_SPLIT else 280)  # fmt: skip
+                              height=360)  # fmt: skip
         st.plotly_chart(fig, width="stretch", key=f"analysis_{name}")
     st.caption(
         "Shaded: the segment or section, with 300 m either side. Distance counts from each effort's own start line. "
@@ -390,11 +390,14 @@ def show_ride(ride: Ride) -> None:
     cols[2].metric("Avg speed", f"{km / (moving_s / 3600):.1f} km/h")
 
     overview, segment_id = show_overview(ride)
-    fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
-    st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
-    st.caption("Segments are coloured by their gap to the reference: green ahead, yellow level, red behind "
-               "(full red at 20% slower). The selected segment has a dark outline.")
+    if st.toggle("Show map", value=False, key="show_map"):  # the key keeps the choice across rides and segments
+        fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
+        st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
+        st.caption("The selected segment is orange, with a dot at each end. Hover it for its gap to the reference.")
+    show_profile_on = st.toggle("Show segment profile", value=False, key="show_profile")
     if segment_id is not None:
+        if show_profile_on:
+            show_profile(ride, segment_id)
         show_segment(ride, segment_id)
     elif not overview.empty:
         st.info("Tick a segment in the table above to analyse it.")

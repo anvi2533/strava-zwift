@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from strava_zwift.maps import Highlight, WorldMap, gap_color, ride_figure
+from strava_zwift.maps import SEGMENT_COLOR, Highlight, WorldMap, ride_figure
 from strava_zwift.segments import (
     average_by_ride,
     choose_reference,
@@ -91,7 +91,7 @@ def test_format_duration(seconds, text):
     assert format_duration(seconds) == text
 
 
-def test_selected_segment_is_drawn_last_under_the_route(points):
+def test_segments_over_the_route_selected_first_marks_last(points):
     wm = WorldMap(world="w", image_path=None, width=100, height=100,
                   north=-11.6, west=166.9, south=-11.7, east=167.0)  # fmt: skip
     highlights = [
@@ -99,8 +99,17 @@ def test_selected_segment_is_drawn_last_under_the_route(points):
         Highlight("Sprint", points["lat"][10:31], points["lon"][10:31]),
     ]
     fig, _ = ride_figure(points, "Ride", [wm], highlights)
-    assert [t.name for t in fig.data] == ["Sprint", "Climb", "Route"]
-    assert fig.data[1].line.width > fig.data[0].line.width
+    assert [t.name for t in fig.data] == [
+        "Route", "Climb", "Climb", "Sprint", "Sprint",
+        "Climb start/end edge", "Climb start/end", "Sprint start/end edge", "Sprint start/end",
+    ]  # fmt: skip
+    climb_casing, climb, sprint_casing, sprint = fig.data[1:5]
+    assert sprint.line.color == climb.line.color == SEGMENT_COLOR
+    assert climb_casing.line.width > climb.line.width > sprint.line.width
+    assert sprint_casing.line.width > sprint.line.width
+    ends = fig.data[8]
+    assert list(ends.lat) == [sprint.lat[0], sprint.lat[-1]] and list(ends.text) == ["Start: Sprint", "End: Sprint"]
+    assert ends.marker.color == SEGMENT_COLOR  # the same solid dot at both ends
 
 
 def test_find_effort_picks_closest_time(efforts):
@@ -150,27 +159,6 @@ def test_faster_downloaded_effort_beats_a_stale_pr():
 def test_reference_without_pr_or_downloads():
     assert choose_reference(None, downloaded(197))["kind"] == "best"
     assert choose_reference(None, downloaded()) is None
-
-
-@pytest.mark.parametrize("pct, color", [(-20, "#1a9850"), (-50, "#1a9850"), (0, "#fee08b"), (20, "#d73027"), (35, "#d73027")])
-def test_gap_colour_runs_from_green_to_red(pct, color):
-    assert gap_color(pct) == color
-
-
-def test_gap_colour_is_grey_without_a_gap():
-    assert gap_color(np.nan) == "#9e9e9e"
-
-
-def test_selected_coloured_segment_gets_an_outline(points):
-    wm = WorldMap(world="w", image_path=None, width=100, height=100,
-                  north=-11.6, west=166.9, south=-11.7, east=167.0)  # fmt: skip
-    hl = [
-        Highlight("Climb", points["lat"][20:61], points["lon"][20:61], selected=True, color="#d73027"),
-        Highlight("Sprint", points["lat"][10:31], points["lon"][10:31], color="#1a9850"),
-    ]
-    fig, _ = ride_figure(points, "Ride", [wm], hl)
-    assert [t.name for t in fig.data] == ["Sprint", "Climb", "Climb", "Route"]
-    assert fig.data[1].line.color == "#222222" and fig.data[2].line.color == "#d73027"
 
 
 def test_average_by_ride_groups_laps_best_average_first():

@@ -147,21 +147,14 @@ def show_overview(ride: Ride) -> tuple[pd.DataFrame, int | None]:
 
 
 def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFrame) -> list[Highlight]:
-    """Every segment effort to mark on the map, with its gap to the reference in the hover text.
-
-    Segments covering most of the ride (e.g. a whole Zwift route) are marked
-    only when selected; otherwise they would hide the shorter segments.
-    """
+    """The selected segment's efforts to mark on the map, with its gap to the reference in the hover text."""
     p, e = ride.points, ride.efforts
-    if e.empty:
+    if e.empty or selected_id is None:
         return []
     gaps = overview.set_index("segment_id")
-    ride_km = p["distance_m"].iloc[-1] / 1000
     lat, lon = p["lat"].to_numpy(), p["lon"].to_numpy()
     out = []
-    for row in e.itertuples():
-        if row.segment_id != selected_id and row.distance_km >= 0.8 * ride_km:
-            continue
+    for row in e[e["segment_id"] == selected_id].itertuples():
         g = gaps.loc[row.segment_id] if row.segment_id in gaps.index else None
         has_gap = g is not None and not pd.isna(g["gap_s"])
         hover = f"{row.segment} (effort {row.lap})"
@@ -172,7 +165,7 @@ def segment_highlights(ride: Ride, selected_id: int | None, overview: pd.DataFra
                 name=f"{row.segment} (effort {row.lap})",
                 lat=lat[int(row.start_index) : int(row.end_index) + 1],
                 lon=lon[int(row.start_index) : int(row.end_index) + 1],
-                selected=row.segment_id == selected_id,
+                selected=True,
                 hover=hover,
             )
         )
@@ -386,8 +379,7 @@ def show_ride(ride: Ride) -> None:
     overview, segment_id = show_overview(ride)
     fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
     st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
-    st.caption("Segments are orange: a dot marks the start and a ring the end. The selected segment has a soft "
-               "orange band around it. Hover a segment for its gap to the reference.")
+    st.caption("The selected segment is orange, with a dot at each end. Hover it for its gap to the reference.")
     if segment_id is not None:
         show_segment(ride, segment_id)
     elif not overview.empty:

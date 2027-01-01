@@ -91,7 +91,7 @@ def test_format_duration(seconds, text):
     assert format_duration(seconds) == text
 
 
-def test_segments_over_the_route_selected_band_first_marks_last(points):
+def test_segments_over_the_route_selected_first_marks_last(points):
     wm = WorldMap(world="w", image_path=None, width=100, height=100,
                   north=-11.6, west=166.9, south=-11.7, east=167.0)  # fmt: skip
     highlights = [
@@ -100,13 +100,16 @@ def test_segments_over_the_route_selected_band_first_marks_last(points):
     ]
     fig, _ = ride_figure(points, "Ride", [wm], highlights)
     assert [t.name for t in fig.data] == [
-        "Route", "Climb", "Climb", "Sprint", "Climb start/end", "Climb end", "Sprint start/end", "Sprint end",
+        "Route", "Climb", "Climb", "Sprint", "Sprint",
+        "Climb start/end edge", "Climb start/end", "Sprint start/end edge", "Sprint start/end",
     ]  # fmt: skip
-    casing, climb, sprint = fig.data[1], fig.data[2], fig.data[3]
+    climb_casing, climb, sprint_casing, sprint = fig.data[1:5]
     assert sprint.line.color == climb.line.color == SEGMENT_COLOR
-    assert casing.line.width > climb.line.width == sprint.line.width
-    ends = fig.data[6]
+    assert climb_casing.line.width > climb.line.width > sprint.line.width
+    assert sprint_casing.line.width > sprint.line.width
+    ends = fig.data[8]
     assert list(ends.lat) == [sprint.lat[0], sprint.lat[-1]] and list(ends.text) == ["Start: Sprint", "End: Sprint"]
+    assert ends.marker.color == SEGMENT_COLOR  # the same solid dot at both ends
 
 
 def test_find_effort_picks_closest_time(efforts):

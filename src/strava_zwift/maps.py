@@ -24,10 +24,10 @@ from PIL import Image
 from strava_zwift.strava_api import PROJECT_DIR
 
 MAPS_DIR = PROJECT_DIR / "maps"
-ROUTE_COLOR = "#ffffff"
-SEGMENT_COLOR = "#ff7a00"  # one colour for every segment, so they stand out from the white route
-SELECTED_HALO = "rgba(255, 122, 0, 0.35)"  # soft band around the selected segment
-OUTLINE_COLOR = "#3a1a00"  # ring around the selected segment's start mark
+ROUTE_COLOR = "#ffffff"  # the ride line, drawn only on OpenStreetMap: Zwift maps already show the roads
+SEGMENT_COLOR = "#e8652b"  # one colour for every segment
+CASING_COLOR = "rgba(255, 255, 255, 0.7)"  # light edge around segment lines and end dots
+MAP_OPACITY = 0.6  # world map shown 40% transparent over white, so the segments stand out
 Image.MAX_IMAGE_PIXELS = None  # world maps are large, and they are our own files
 
 
@@ -43,19 +43,14 @@ class Highlight:
 
 
 def _line_styles(h: Highlight) -> list[dict]:
-    """Line styles to draw for one highlight, bottom first: thin, with a soft halo when selected."""
-    line = dict(color=SEGMENT_COLOR, width=3)
-    return [dict(color=SELECTED_HALO, width=14), line] if h.selected else [line]
+    """Line styles to draw for one highlight, bottom first: a light casing under an orange line."""
+    width = 5 if h.selected else 4
+    return [dict(color=CASING_COLOR, width=width + 4), dict(color=SEGMENT_COLOR, width=width)]
 
 
 def _end_markers(h: Highlight) -> dict:
-    """Start and end marks: a filled dot at the start, a hollow ring at the end."""
-    size = 11 if h.selected else 8
-    return dict(
-        size=size,
-        color=[SEGMENT_COLOR, "#ffffff"],
-        line=dict(color=[OUTLINE_COLOR if h.selected else "#ffffff", SEGMENT_COLOR], width=[1.5, 2.5]),
-    )
+    """Start and end marks: the same solid orange dot, with a light edge."""
+    return dict(size=13 if h.selected else 11, color=SEGMENT_COLOR, line=dict(color=CASING_COLOR, width=2))
 
 
 def _end_hover(h: Highlight) -> list[str]:
@@ -64,8 +59,8 @@ def _end_hover(h: Highlight) -> list[str]:
 
 
 def _ordered(highlights) -> list[Highlight]:
-    """Selected first: its wide band lies under the thin lines of the other segments,
-    so a long selected segment (e.g. a whole route) doesn't hide the short ones."""
+    """Selected first, so the other segments draw on top of it and a long selected
+    segment (e.g. a whole route) doesn't hide the short ones."""
     return sorted(highlights, key=lambda h: not h.selected)
 
 
@@ -169,13 +164,19 @@ def _cropped_image(path: Path, box: tuple[int, int, int, int], max_side: int) ->
     scale = max_side / max(crop.size)
     if scale < 1:
         crop = crop.resize((round(crop.width * scale), round(crop.height * scale)), Image.LANCZOS)
-    return crop
+    return Image.blend(Image.new("RGB", crop.size, "white"), crop, MAP_OPACITY)
+
+
+def faded(color: str, opacity: float = MAP_OPACITY) -> str:
+    """A ``#rrggbb`` colour as it looks at this opacity over white."""
+    rgb = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(255 - (255 - c) * opacity):02x}" for c in rgb)
 
 
 def world_figure(
     points: pd.DataFrame, wm: WorldMap, highlights=(), max_side: int = 2600
 ) -> go.Figure:
-    """The route, with segment highlights on top, over the part of the world image it covers.
+    """Segment highlights over the part of the world image the route covers.
 
     The view is the route plus a margin. The image covers a wider area, so the map
     still fills the chart when its shape differs from the view's.
@@ -191,12 +192,6 @@ def world_figure(
         sizex=ir - il, sizey=ib - it,
         sizing="stretch", layer="below",
     )  # fmt: skip
-    fig.add_trace(
-        go.Scatter(
-            x=x, y=y, mode="lines", line=dict(color=ROUTE_COLOR, width=2),
-            name="Route", hoverinfo="skip",
-        )  # fmt: skip
-    )
     pixels = [tuple(np.asarray(v) for v in wm.to_pixels(h.lat, h.lon)) for h in _ordered(highlights)]
     for h, (hx, hy) in zip(_ordered(highlights), pixels):
         for style in _line_styles(h):
@@ -217,7 +212,7 @@ def world_figure(
     fig.update_yaxes(range=[bottom, top], visible=False, scaleanchor="x", scaleratio=1)
     fig.update_layout(
         margin=dict(l=0, r=0, t=0, b=0), height=650, showlegend=False,
-        plot_bgcolor=wm.background_color, dragmode="pan",
+        plot_bgcolor=faded(wm.background_color), dragmode="pan",
     )  # fmt: skip
     return fig
 
@@ -245,17 +240,17 @@ def osm_figure(points: pd.DataFrame, highlights=()) -> go.Figure:
             )
     for h in _ordered(highlights):  # start and end marks on top of every line
         lat, lon = np.asarray(h.lat), np.asarray(h.lon)
-        size = _end_markers(h)["size"]  # map markers have no outline: the end ring is a white dot on an orange one
+        size = _end_markers(h)["size"]  # map markers have no outline: a light dot under the orange one
         fig.add_trace(
             go.Scattermap(
-                lat=lat[[0, -1]], lon=lon[[0, -1]], mode="markers", marker=dict(size=size + 2, color=SEGMENT_COLOR),
-                name=f"{h.name} start/end", text=_end_hover(h), hovertemplate="%{text}<extra></extra>",
+                lat=lat[[0, -1]], lon=lon[[0, -1]], mode="markers", marker=dict(size=size + 4, color=CASING_COLOR),
+                name=f"{h.name} start/end edge", hoverinfo="skip",
             )  # fmt: skip
         )
         fig.add_trace(
             go.Scattermap(
-                lat=lat[[-1]], lon=lon[[-1]], mode="markers", marker=dict(size=size - 3, color=ROUTE_COLOR),
-                name=f"{h.name} end", text=_end_hover(h)[1:], hovertemplate="%{text}<extra></extra>",
+                lat=lat[[0, -1]], lon=lon[[0, -1]], mode="markers", marker=dict(size=size, color=SEGMENT_COLOR),
+                name=f"{h.name} start/end", text=_end_hover(h), hovertemplate="%{text}<extra></extra>",
             )  # fmt: skip
         )
     fig.update_layout(

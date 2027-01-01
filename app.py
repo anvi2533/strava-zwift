@@ -377,9 +377,10 @@ def show_ride(ride: Ride) -> None:
     cols[2].metric("Avg speed", f"{km / (moving_s / 3600):.1f} km/h")
 
     overview, segment_id = show_overview(ride)
-    fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
-    st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
-    st.caption("The selected segment is orange, with a dot at each end. Hover it for its gap to the reference.")
+    if st.toggle("Show map", value=False, key="show_map"):  # the key keeps the choice across rides and segments
+        fig, _ = ride_figure(p, ride.sport_type, world_maps(), segment_highlights(ride, segment_id, overview))
+        st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
+        st.caption("The selected segment is orange, with a dot at each end. Hover it for its gap to the reference.")
     if segment_id is not None:
         show_segment(ride, segment_id)
     elif not overview.empty:

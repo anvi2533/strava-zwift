@@ -49,7 +49,8 @@ Out of scope for now: a database, deployment, multi-user support.
     - If no baseline is found, the charts show no baseline and a caption says why.
   - **Recent rides (sidebar):** a slider k from 0 to 10, default 0. It adds the k most recent downloaded rides on the segment before the viewed ride. Under "Effort" each of those rides adds one line per effort (3 efforts × k = 2 → 6 lines). Under "Average" each adds one line. This replaces the "Show my 3 previous rides" checkbox.
   - **Segment default:** the first segment in "Segments on this ride" is ticked (shown checked in the table) when a ride opens. Unticking it leaves no segment selected.
-  - **Map segments:** every segment is a thin orange line over the white route, with a filled dot at its start and a ring at its end. The selected segment gets a soft orange band, drawn under the other segments so a long one doesn't hide them. The gap to the reference is in the hover text; the green-to-red gap colours of M5 are dropped.
+  - **Map segments:** only the selected segment is drawn (every effort of it in the ride), as an orange line (`#e8652b`) with a light edge and the same solid orange dot at both ends. The gap to the reference is in the hover text; the green-to-red gap colours of M5 are dropped. On Zwift maps the white ride line is not drawn, since the map shows the roads, and the map image is faded to 60% over white (the background colour too) so the segment stands out. OpenStreetMap keeps the white ride line.
+  - **Map switch:** a "Show map" switch above the map, off by default, shows or hides the map and its caption. The choice is kept when another ride or segment is picked.
   - **Removed:** the reference selector and its worst-stretch shading, the W / W/kg toggle and the rider weight in the sidebar, the across-rides small multiples and numbers table, the part focus charts, and the HR table. Library code and tests used only by them are removed too.
 
 ## Architecture sketch

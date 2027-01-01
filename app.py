@@ -191,17 +191,17 @@ def show_segment(ride: Ride, segment_id: int) -> None:
             "Avg speed (km/h)": efforts["avg_speed_kmh"].round(1),
             "Starts at (km)": efforts["start_km"].round(2),
             "Starts at (ride time)": efforts["start_ride_s"].map(format_duration),
-            "PR rank": efforts["pr_rank"].fillna("–"),
-            "HR start (bpm)": efforts["hr_start"].map(format_bpm),
-            "HR end (bpm)": efforts["hr_end"].map(format_bpm),
+            "PR rank": efforts["pr_rank"].map(format_whole),
+            "HR start (bpm)": efforts["hr_start"].map(format_whole),
+            "HR end (bpm)": efforts["hr_end"].map(format_whole),
         }
     )
     st.dataframe(table, hide_index=True, width="stretch")
     show_analysis(ride, segment_id)
 
 
-def format_bpm(bpm: float) -> str:
-    return "–" if pd.isna(bpm) else f"{bpm:.0f}"
+def format_whole(value: float) -> str:
+    return "–" if pd.isna(value) else f"{value:.0f}"
 
 
 def default_reference(segment_id: int, warn: bool = True) -> dict | None:
